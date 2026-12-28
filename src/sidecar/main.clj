@@ -47,13 +47,14 @@
 
 (defn attach-opts
   "The arguments of `sidecar attach`, as a map: :file, :name, :role,
-  :server, :root, :box?; :bad is an argument it does not know."
+  :server, :root, :box?, :result-only; :bad is an argument it does not know."
   [args]
   (loop [[a & more] args
          opts {:box? true}]
     (cond
       (nil? a) opts
       (= "--no-box" a) (recur more (assoc opts :box? false))
+      (= "--result-only" a) (recur more (assoc opts :result-only true))
       (#{"--name" "--role" "--server" "--root"} a)
       (if (seq more)
         (recur (rest more) (assoc opts (keyword (subs a 2)) (first more)))
@@ -66,14 +67,15 @@
   --role is its role there (default doc): a buffer has one agent per
   role, so a second `attach` of the same file names another.  --root is
   the directory its feed and outbox go under, as NAME/feed and
-  NAME/outbox, for a container of the caller's own that mounts them."
+  NAME/outbox, for a container of the caller's own that mounts them.
+  --result-only limits its writes to `sidecar result`."
   [& args]
-  (let [{:keys [file name role server root box? bad]} (attach-opts args)]
+  (let [{:keys [file name role server root box? result-only bad]} (attach-opts args)]
     (when-not (and file (not bad) (fs/exists? file))
       (binding [*out* *err*]
         (when bad (println "error: not understood:" bad))
         (when (and file (not (fs/exists? file))) (println "error: no file" file))
-        (println "usage: sidecar attach FILE [--name N] [--role R] [--no-box] [--root D] [--server S]"))
+        (println "usage: sidecar attach FILE [--name N] [--role R] [--result-only] [--no-box] [--root D] [--server S]"))
       (System/exit 2))
     (let [mgr  (atom nil)
           link (emacs/start! {:server server
@@ -87,7 +89,8 @@
                                            (when root {:root (str (fs/absolutize (fs/expand-home root)))}))))
           stop (fn [] (agent/stop! @mgr) (emacs/stop! link))]
       (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop))
-      (let [a (try (agent/attach! @mgr file {:name name :role role :box? box?})
+      (let [a (try (agent/attach! @mgr file {:name name :role role :box? box?
+                                                :result-only result-only})
                    (catch clojure.lang.ExceptionInfo e
                      (binding [*out* *err*] (println "error:" (ex-message e)))
                      (System/exit 1)))]

@@ -11,7 +11,8 @@
 ;;   - asks before a block an agent wrote or changed is run (the gate).
 ;;
 ;; A buffer has one agent per role at most: a second agent attaches in
-;; another role, with its own name.
+;; another role, with its own name.  An agent may be attached to write
+;; results only: the :RESULT: drawer after an :AGENT: drawer.
 ;;
 ;; The hooks and advice that report are removed when the last sidecar
 ;; disconnects.  The gate stays for as long as this file is loaded: text
@@ -85,7 +86,8 @@ WHAT says why it is asked.  Returns non-nil for yes.")
 
 (defvar sidecar--attached (make-hash-table :test 'eq)
   "Base buffer to its attachments, a plist: :agents, :causes, :timer.
-:agents is a list of plists with :name and :role, one per role at most.
+:agents is a list of plists with :name, :role and :result-only, one per role
+at most.
 :causes is who changed the buffer since its text was sent: `operator',
 `run', and the role, a string, of each agent whose edit was applied.
 Global, not buffer-local: `revert-buffer' kills buffer-locals.")
@@ -1023,7 +1025,8 @@ EVENT is `start' or `end', and RUN devops.el's plist of the run."
 ;; of its agents: one agent per role, each under its own name.
 
 (defun sidecar--agents (&optional buffer)
-  "The agents BUFFER is attached to: a list of plists with :name and :role."
+  "The agents BUFFER is attached to: a list of plists with :name, :role
+and :result-only."
   (let ((buffer (or buffer (current-buffer))))
     (plist-get (gethash (or (buffer-base-buffer buffer) buffer)
                         sidecar--attached)
@@ -1108,12 +1111,13 @@ agents whose edits these are."
                                                buffer))))
         (puthash buffer att sidecar--attached)))))
 
-(defun sidecar-attach (file name &optional role)
+(defun sidecar-attach (file name &optional role result-only)
   "Attach the buffer visiting FILE to the agent NAME; return its text.
 ROLE is the agent's role, default `sidecar-default-role'.  A buffer has
 one agent per role at most: another agent in ROLE is refused, and NAME
-attached again takes its own place.  The file is opened if no buffer
-visits it."
+attached again takes its own place.  With RESULT-ONLY the agent's one
+edit is `result': `append' and `replace' are refused.  The file is opened
+if no buffer visits it."
   (let ((buffer (or (sidecar--buffer file) (find-file-noselect file)))
         (role (or role sidecar-default-role)))
     (with-current-buffer buffer
@@ -1130,7 +1134,10 @@ visits it."
 per role" file role (plist-get holder :name)))
         (puthash buffer
                  (plist-put att :agents
-                            (append others (list (list :name name :role role))))
+                            (append others
+                                    (list (append (list :name name :role role)
+                                                  (and result-only
+                                                       (list :result-only t))))))
                  sidecar--attached))
       (add-hook 'after-change-functions #'sidecar--after-change)
       (force-mode-line-update)
@@ -1241,10 +1248,91 @@ read it again"))
       ;; where the text itself starts, after the blank line before it
       (+ at (length gap)))))
 
+;; A result is the one write of an agent that is attached to write results
+;; only.  It must not reach past its heading: a line that would start a
+;; heading or close the drawer is refused, and so is a keyword that sets
+;; something for the whole file.
+
+(defconst sidecar--result-escapes
+  (concat "^\\(?:\\*+\\(?: \\|$\\)"
+          "\\|[ \t]*:end:[ \t]*$"
+          "\\|[ \t]*#\\+\\(?:archive\\|category\\|constants\\|filetags\\|link"
+          "\\|macro\\|options\\|priorities\\|property\\|seq_todo\\|startup"
+          "\\|tags\\|target\\|todo\\|typ_todo\\):\\)")
+  "A line a result may not have.")
+
+(defun sidecar--heading-by-id (id)
+  "The position of the one heading whose CUSTOM_ID is ID."
+  (let ((case-fold-search t)
+        found)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward
+              (format "^[ \t]*:CUSTOM_ID:[ \t]+%s[ \t]*$" (regexp-quote id))
+              nil t)
+        (save-excursion
+          (beginning-of-line)
+          (when (and (org-at-property-p)
+                     (equal (org-entry-get (point) "CUSTOM_ID") id))
+            (org-back-to-heading t)
+            (cl-pushnew (point) found)))))
+    (pcase (length found)
+      (0 (error "no heading has the CUSTOM_ID %s" id))
+      (1 (car found))
+      (n (error "%d headings have the CUSTOM_ID %s" n id)))))
+
+(defun sidecar--drawers (name beg end)
+  "The drawers called NAME in BEG..END, in order, as (BEG . END).
+BEG is the start of the first line, END that of the line after :END:."
+  (let ((case-fold-search t)
+        found)
+    (save-excursion
+      (goto-char beg)
+      (while (re-search-forward (format "^[ \t]*:%s:[ \t]*$" name) end t)
+        (save-excursion
+          (beginning-of-line)
+          (let ((el (org-element-at-point)))
+            ;; not one quoted in a block
+            (when (and (eq (org-element-type el) 'drawer)
+                       (string-equal-ignore-case
+                        (org-element-property :drawer-name el) name))
+              (goto-char (org-element-property :end el))
+              (skip-chars-backward " \t\n")
+              (forward-line 1)
+              (push (cons (org-element-property :begin el) (point)) found))))))
+    (nreverse found)))
+
+(defun sidecar--result (id text)
+  "Write TEXT as the result of the heading whose CUSTOM_ID is ID.
+It goes in a :RESULT: drawer right after the heading's last :AGENT:
+drawer; a result that is there already, after that drawer, is replaced."
+  (unless (and (stringp id) (stringp text))
+    (error "a result has an id and a text"))
+  (when (let ((case-fold-search t))
+          (string-match sidecar--result-escapes text))
+    (let ((line (car (split-string (substring text (match-beginning 0)) "\n"))))
+      (error "refused: `%s' in a result: it would reach past the result" line)))
+  (let* ((head (sidecar--heading-by-id id))
+         ;; the heading's own text, without its subheadings
+         (stop (save-excursion (goto-char head) (outline-next-heading) (point)))
+         (agent (or (car (last (sidecar--drawers "AGENT" head stop)))
+                    (error "the heading %s has no :AGENT: drawer" id)))
+         (old (car (sidecar--drawers "RESULT" (cdr agent) stop)))
+         (beg (if old (car old) (cdr agent)))
+         (end (if old (cdr old) (cdr agent))))
+    (sidecar--write
+     beg end
+     (concat
+      ;; the :END: of the :AGENT: drawer may be the last line, unterminated
+      (if (eq (char-before beg) ?\n) "" "\n")
+      ":RESULT:\n" text (if (string-suffix-p "\n" text) "" "\n") ":END:\n"))))
+
 (defun sidecar-apply-edit (file edit &optional name)
   "Apply EDIT, a map from the agent NAME, to the attached buffer visiting FILE.
-EDIT has :op, \"replace\" (with :old and :new) or \"append\" (with :text
-and maybe :under, a vector of headings).  Returns a map with :line, where
+EDIT has :op, \"replace\" (with :old and :new), \"append\" (with :text
+and maybe :under, a vector of headings) or \"result\" (with :id, a
+CUSTOM_ID, and :text).  An agent attached to write results only may ask
+for \"result\" and nothing else.  Returns a map with :line, where
 the change starts.  One undo undoes it.  What it writes is marked as the
 text of NAME's role.  NAME may be left out while the buffer has one agent."
   (let* ((buffer (sidecar--buffer file))
@@ -1263,6 +1351,8 @@ text of NAME's role.  NAME may be left out while the buffer has one agent."
       (let ((op (gethash :op edit))
             (sidecar--writer (plist-get agent :role))
             start)
+        (when (and (plist-get agent :result-only) (not (equal op "result")))
+          (error "refused: this agent writes results only: sidecar result --id CUSTOM_ID"))
         (save-excursion
           (save-restriction
             (widen)
@@ -1273,6 +1363,8 @@ text of NAME's role.  NAME may be left out while the buffer has one agent."
                     ("append" (sidecar--append
                                (append (gethash :under edit) nil)
                                (gethash :text edit)))
+                    ("result" (sidecar--result (gethash :id edit)
+                                               (gethash :text edit)))
                     (_ (error "unknown edit %S" op))))
             (setq start (line-number-at-pos start t))))
         (sidecar--send-text buffer)

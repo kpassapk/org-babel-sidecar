@@ -11,7 +11,8 @@
       sidecar ack SEQ
       sidecar output RUN [--json]
       sidecar append [--under 'A / B'] [TEXT]        TEXT or stdin
-      sidecar replace --old S|--old-file F [--new S|--new-file F]   new: or stdin"
+      sidecar replace --old S|--old-file F [--new S|--new-file F]   new: or stdin
+      sidecar result --id CUSTOM_ID [TEXT]           TEXT or stdin"
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -203,6 +204,14 @@
     (when (str/blank? old) (fail! 2 "usage: sidecar replace --old S|--old-file F [--new S|--new-file F], or the new text on stdin"))
     (submit! d {:op "replace" :old old :new new} (timeout opts))))
 
+(defn- cmd-result [d args]
+  (let [[opts pos] (parse args {})
+        text (cond (seq pos) (str/join " " pos)
+                   (:id opts) (slurp *in*))]
+    (when (or (str/blank? (:id opts)) (str/blank? text))
+      (fail! 2 "usage: sidecar result --id CUSTOM_ID [TEXT], or the text on stdin"))
+    (submit! d {:op "result" :id (:id opts) :text text} (timeout opts))))
+
 ;;; follow
 
 (defn- out! [& words] (println (str/join " " words)) (flush))
@@ -302,7 +311,8 @@
 
 (def ^:private commands
   {"status" cmd-status "notebook" cmd-notebook "follow" cmd-follow "ack" cmd-ack
-   "output" cmd-output "append" cmd-append "replace" cmd-replace})
+   "output" cmd-output "append" cmd-append "replace" cmd-replace
+   "result" cmd-result})
 
 (defn run
   "Run the command in `args`; return its exit code."
@@ -316,7 +326,7 @@
       (if-let [f (commands cmd)]
         (do (f (dirs opts) more) 0)
         (do (binding [*out* *err*]
-              (println "usage: sidecar status | notebook | follow | ack SEQ | output RUN | append | replace"))
+              (println "usage: sidecar status | notebook | follow | ack SEQ | output RUN | append | replace | result"))
             2))
       (catch clojure.lang.ExceptionInfo e
         (or (:exit (ex-data e)) (throw e))))))

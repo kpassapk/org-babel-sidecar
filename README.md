@@ -160,6 +160,46 @@ taken is refused.
   it is.
 - Detaching one agent leaves the others attached.
 
+### An agent that writes results only
+
+`sidecar attach FILE --role code --result-only` attaches an agent with
+one write. `append` and `replace` are refused, and
+
+```
+sidecar result --id review < result.txt
+```
+
+puts the text in a `:RESULT:` drawer right after the `:AGENT:` drawer of
+the heading whose `CUSTOM_ID` is `review`:
+
+```org
+* Review
+:PROPERTIES:
+:CUSTOM_ID: review
+:END:
+
+:AGENT:
+Review the code
+:END:
+:RESULT:
+Two problems, both in the parser.
+:END:
+```
+
+- With several `:AGENT:` drawers in the heading, the last one is taken.
+  A subheading's drawers are not the heading's.
+- The next result replaces the one after that drawer, whatever was
+  edited in it. Your text around it stays.
+- A result may not reach past its drawer: no line that starts a heading,
+  no `:END:`, and no keyword that sets something for the whole file
+  (`#+PROPERTY:`, `#+TARGET:`, `#+TODO:` and the like). So it holds
+  source blocks and tables, but no drawers.
+- The limit is on the attachment, not on one heading: the agent can
+  write the result of any heading that has a `CUSTOM_ID` and an
+  `:AGENT:` drawer.
+
+`sidecar result` works for an agent without the limit too.
+
 ### What the agent can and cannot do
 
 The container gets two mounts and the Claude credential, nothing else.
@@ -167,7 +207,7 @@ The container gets two mounts and the Claude credential, nothing else.
 | | |
 |---|---|
 | reads | the buffer's text, unsaved edits included; events; each run's status, output and stderr (64 KB each, head and tail kept) |
-| writes | edits: `append` under a heading, or `replace` of text that occurs exactly once. An edit that no longer fits the buffer is refused, and the agent reads again |
+| writes | edits: `append` under a heading, `replace` of text that occurs exactly once, or the `result` of a heading; only the last with `--result-only`. An edit that no longer fits the buffer is refused, and the agent reads again |
 | cannot | run a block, reach Emacs, the host or a server, or write a file on the host. No workbook directory is shared, so there is nothing to plant in one |
 
 Emacs refuses, at the moment of the edit, text it would evaluate before
@@ -218,7 +258,7 @@ and podless's own listener stay too, as podless-emacs documents.
 |---|---|
 | `sidecar console [--dir D] [--server S] [--no-box]` | the console |
 | `sidecar events [--server S] [--json] [--count N]` | a line per event |
-| `sidecar attach FILE [--name N] [--role R] [--no-box] [--root D] [--server S]` | attach an agent without the console, until stopped. `--role` is its role on the notebook (default `doc`), one agent per role. `--root` is where its feed and outbox go, as `D/NAME/feed` and `D/NAME/outbox` (default: the cache), for a container of your own that mounts them |
+| `sidecar attach FILE [--name N] [--role R] [--result-only] [--no-box] [--root D] [--server S]` | attach an agent without the console, until stopped. `--role` is its role on the notebook (default `doc`), one agent per role. `--result-only` limits its writes to [results](#an-agent-that-writes-results-only). `--root` is where its feed and outbox go, as `D/NAME/feed` and `D/NAME/outbox` (default: the cache), for a container of your own that mounts them |
 | `sidecar image` | build the sandbox image (`SIDECAR_ENGINE`, `SIDECAR_IMAGE`) |
 | `sidecar box …` | the agent's commands, on the host |
 
@@ -233,6 +273,7 @@ In the sandbox, `sidecar` is the agent's:
 | `sidecar output RUN [--json]` | one run's status, stderr and output |
 | `sidecar append [--under 'A / B'] [TEXT]` | add TEXT, or stdin, at the end of that subtree or of the notebook |
 | `sidecar replace --old S\|--old-file F [--new S\|--new-file F]` | replace the one occurrence; the new text may come on stdin |
+| `sidecar result --id CUSTOM_ID [TEXT]` | write TEXT, or stdin, as the result of that heading, after its `:AGENT:` drawer |
 
 The files and events are described in [doc/protocol.md](doc/protocol.md).
 

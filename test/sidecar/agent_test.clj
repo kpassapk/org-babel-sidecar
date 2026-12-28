@@ -186,3 +186,67 @@
         (run! agent/stop! @mgrs)
         (emacs/stop! link)
         (fs/delete-tree dir)))))
+
+(deftest results-only
+  (let [dir   (str (fs/canonicalize (fs/create-temp-dir {:prefix "sidecar-result"})))
+        file  (str (fs/path dir "task.org"))
+        start (str "* Task\n"
+                   "** Review\n:PROPERTIES:\n:CUSTOM_ID: review\n:END:\n\n"
+                   ":AGENT:\nFirst pass\n:END:\n\n"
+                   "#+begin_example\n:AGENT:\nquoted\n:END:\n#+end_example\n"
+                   "*** Sub\n:AGENT:\nnot the review's\n:END:\n"
+                   "** Code\n:PROPERTIES:\n:CUSTOM_ID: code\n:END:\n:AGENT:\nWrite it\n:END:")
+        _     (spit file start)
+        mgr   (atom nil)
+        link  (emacs/start! {:target :batch :setup setup
+                             :on-event (fn [e] (some-> @mgr (agent/handle-event! e)))})]
+    (try
+      (reset! mgr (agent/start-polling!
+                   (agent/manager link (fn [_]) {:root (str (fs/path dir "agents"))})))
+      (let [att    (agent/attach! @mgr file {:box? false :role "code" :result-only true})
+            dirs   {:feed (:feed att) :outbox (:outbox att)}
+            text   #(:text (emacs/call link 'sidecar-text file))
+            result (fn [id body] (box! dirs body "result" "--id" id))]
+        (testing "the feed says what the agent may write"
+          (is (= "result" (:write (json/parse-string (:out (box! dirs nil "status")) true)))))
+        (testing "append and replace are refused, and change nothing"
+          (doseq [r [(box! dirs "more" "append")
+                     (box! dirs "more" "append" "--under" "Task / Review")
+                     (box! dirs nil "replace" "--old" "First pass" "--new" "Skip it")]]
+            (is (= 1 (:exit r)))
+            (is (str/includes? (:out r) "writes results only")))
+          (is (= start (text))))
+        (testing "a result goes right after the heading's own drawer"
+          (let [r (result "review" "Two problems.\n")]
+            (is (= 0 (:exit r)) (:out r)))
+          (is (= (str/replace start "First pass\n:END:\n"
+                              "First pass\n:END:\n:RESULT:\nTwo problems.\n:END:\n")
+                 (text))))
+        (testing "the next one replaces it, and keeps the operator's text around it"
+          (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-min)) (search-forward \":RESULT:\") (forward-line -1) (end-of-line) (insert \"\\nmine\"))"
+                                    (pr-str file)))
+          (is (= 0 (:exit (result "review" "#+begin_src sh\necho ok\n#+end_src"))))
+          (is (= (str/replace start "First pass\n:END:\n"
+                              "First pass\n:END:\nmine\n:RESULT:\n#+begin_src sh\necho ok\n#+end_src\n:END:\n")
+                 (text))))
+        (testing "a drawer on the last line, with no newline after it"
+          (is (= 0 (:exit (result "code" "Done."))))
+          (is (str/ends-with? (text) "Write it\n:END:\n:RESULT:\nDone.\n:END:\n")))
+        (testing "a result cannot reach past its drawer"
+          (let [before (text)]
+            (doseq [bad ["ok\n* New heading" "ok\n:END:\nafter" "  :end:  "
+                         "#+PROPERTY: header-args :dir /tmp" "#+TARGET: x /ssh:web:"
+                         "#+begin_src sh :var x=(shell-command \"id\")\n#+end_src"]]
+              (let [r (result "review" bad)]
+                (is (= 1 (:exit r)) bad)
+                (is (str/starts-with? (:out r) "refused:") (:out r))))
+            (is (= before (text)))))
+        (testing "a heading that is not there, or has no drawer, gets nothing"
+          (is (str/includes? (:out (result "nope" "x")) "no heading has the CUSTOM_ID nope"))
+          (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-max)) (insert \"** Bare\\n:PROPERTIES:\\n:CUSTOM_ID: bare\\n:END:\\n\"))"
+                                    (pr-str file)))
+          (is (str/includes? (:out (result "bare" "x")) "has no :AGENT: drawer"))))
+      (finally
+        (some-> @mgr agent/stop!)
+        (emacs/stop! link)
+        (fs/delete-tree dir)))))
