@@ -27,6 +27,13 @@
          (box/line {:seq 6 :event "change" :causes ["operator" "run"]
                     :headings [["Host facts" "Disk"] ["Notes"]]})))
   (is (= "7 gate declined wb.org:60" (box/line {:seq 7 :event "gate" :decision "declined" :file "wb.org" :line 60})))
+  (is (= "7 gate declined wb.org:60" (box/line {:seq 7 :event "gate" :decision "declined" :file "wb.org" :line 60
+                                                :agents ["agent" "agent:code"]})))
+  (is (= "7 gate declined wb.org:60 agent:code"
+         (box/line {:seq 7 :event "gate" :decision "declined" :file "wb.org" :line 60 :agents ["agent:code"]}))
+      "a decision about another agent's block says whose")
+  (is (= "9 change agent:code+run [Review]"
+         (box/line {:seq 9 :event "change" :causes ["agent:code" "run"] :headings [["Review"]]})))
   (is (= "8 save wb.org" (box/line {:seq 8 :event "save" :file "wb.org"}))))
 
 (deftest what-wakes-the-agent
@@ -35,7 +42,13 @@
   (is (box/needs-action? {:event "change" :causes ["run" "operator"]}))
   (is (not (box/needs-action? {:event "change" :causes ["agent"]})))
   (is (not (box/needs-action? {:event "change" :causes ["run"]})))
+  (is (box/needs-action? {:event "change" :causes ["agent:code"]})
+      "what another agent on the notebook changed is news, as what the operator did")
+  (is (not (box/needs-action? {:event "change" :causes ["agent" "run"]})))
   (is (box/needs-action? {:event "gate" :decision "declined"}))
+  (is (box/needs-action? {:event "gate" :decision "declined" :agents ["agent:code" "agent"]}))
+  (is (not (box/needs-action? {:event "gate" :decision "declined" :agents ["agent:code"]}))
+      "another agent's block that was not run is that agent's business")
   (is (not (box/needs-action? {:event "gate" :decision "approved"})))
   (is (not (box/needs-action? {:event "edit" :ok true})))
   (is (box/needs-action? {:event "save"})))
@@ -46,7 +59,12 @@
       (testing "no feed yet"
         (is (= ["! no feed yet at " (:feed dirs)]
                (take 2 (str/split (first (:lines (box! dirs "follow" "--once"))) #"(?<=at )")))))
-      (let [f (feed/open! (:feed dirs) {:name "wb" :notebook "wb.org"})]
+      (let [f (feed/open! (:feed dirs) {:name "wb" :role "doc" :notebook "wb.org"})]
+        (testing "status says whose feed it is"
+          (is (= {:feed "wb" :role "doc" :notebook "wb.org" :attached true}
+                 (select-keys (feed/read-json (fs/path (:feed dirs) "status.json"))
+                              [:feed :role :notebook :attached])))
+          (is (str/includes? (first (:lines (box! dirs "status"))) "\"role\":\"doc\"")))
         (feed/append! f (assoc run-end :phase "start" :status "running"))
         (feed/append! f run-end)
         (feed/append! f {:event "change" :causes ["run"] :headings [["Host facts" "OS"]]})

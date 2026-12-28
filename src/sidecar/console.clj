@@ -66,8 +66,8 @@
                   (emacs/call link 'sidecar-visit file))
                 nil))))
 
-(defn- attach-cmd [{:keys [mgr box?]} file]
-  (doing #(let [a (agent/attach! mgr file {:box? box?})]
+(defn- attach-cmd [{:keys [mgr box?]} file role]
+  (doing #(let [a (agent/attach! mgr file {:box? box? :role role})]
             (str "Attached " (:name a) ". "
                  (if (:shell a)
                    (str "Talk to it: " (:shell a) "   (s on the agent opens it)")
@@ -98,7 +98,7 @@
         :cursor (zipmap view/panes (repeat 0))
         :top (zipmap view/panes (repeat 0))
         :filter "" :filtering? false :follow? true
-        :detail nil :message nil :confirm nil}})
+        :detail nil :message nil :confirm nil :role nil}})
 
 (defn- entries [{:keys [scanned model ui]}]
   (->> (index/with-open-buffers scanned (keys (:buffers model)))
@@ -211,11 +211,29 @@
                nil)]
     (cond
       (nil? file) [(message state "Choose a notebook in the index first.") nil]
-      (model/agent-on (:model state) file)
-      [(message state (str "This notebook has the agent " (:name (model/agent-on (:model state) file)) ".")) nil]
       (not= "up" (get-in state [:model :emacs :status]))
       [(message state "Emacs is out of reach.") nil]
-      :else [(message state "Attaching…") (attach-cmd env file)])))
+      ;; it has an agent: another one is in another role, which is asked
+      (seq (model/agents-on (:model state) file))
+      [(assoc-in state [:ui :role] {:file file :text ""
+                                    :taken (mapv :role (model/agents-on (:model state) file))})
+       nil]
+      :else [(message state "Attaching…") (attach-cmd env file nil)])))
+
+(defn- role-key
+  "A key while the role of another agent on a notebook is asked."
+  [env state m]
+  (let [{:keys [file text]} (get-in state [:ui :role])
+        done (assoc-in state [:ui :role] nil)]
+    (cond
+      (key? m :escape)    [done nil]
+      (key? m :enter)     (if (str/blank? text)
+                            [done nil]
+                            [(message done "Attaching…") (attach-cmd env file (str/trim text))])
+      (key? m :backspace) [(assoc-in state [:ui :role :text] (subs text 0 (max 0 (dec (count text))))) nil]
+      (and (msg/key-press? m) (string? (:key m)) (not (:ctrl m)) (not (:alt m)))
+      [(update-in state [:ui :role :text] str (:key m)) nil]
+      :else [state nil])))
 
 (defn- filter-key [state m]
   (let [q (get-in state [:ui :filter])]
@@ -356,6 +374,9 @@
         (if (key? m "y")
           [(message state "Detaching…") (detach-cmd env name)]
           [state nil]))
+
+      (get-in state [:ui :role])
+      (role-key env state m)
 
       (get-in state [:ui :filtering?])
       [(filter-key state m) nil]

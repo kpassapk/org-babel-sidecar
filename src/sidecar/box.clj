@@ -76,16 +76,23 @@
   (when-let [nb (:notebook (status d))]
     (str (fs/path feed "notebook" nb))))
 
+(defn- own?
+  "Whether `agents`, whose text a gate decided about, has this agent.
+  A feed that does not say whose has one agent."
+  [agents]
+  (or (empty? agents) (boolean (some #{"agent"} agents))))
+
 (defn line
   "One event as `follow` prints it."
-  [{:keys [seq event phase status decision file line id name outline causes headings ok error op]}]
+  [{:keys [seq event phase status decision file line id name outline causes headings ok error op agents]}]
   (let [where (when file (str (fs/file-name file) (when line (str ":" line))))
         path  (fn [p] (str "[" (str/join " / " p) "]"))]
     (->> (case event
            "run"    [seq "run" (or status phase) where id (when name (str "#" name))
                      (when (not-empty outline) (path outline))]
            "change" (concat [seq "change" (str/join "+" causes)] (map path headings))
-           "gate"   [seq "gate" decision where]
+           ;; a decision about another agent's text says whose
+           "gate"   [seq "gate" decision where (when-not (own? agents) (str/join "+" agents))]
            "edit"   [seq "edit" (if ok "applied" "refused") op (when line (str "line " line)) error]
            [seq event where])
          (remove nil?)
@@ -93,14 +100,15 @@
 
 (defn needs-action?
   "Whether `--wake` shows the event: a run that ended, what the operator
-  changed, saved or refused.  Not the agent's own changes coming back, a
-  run that has only started, or a block the operator let run (its result
-  follows)."
-  [{:keys [event phase causes decision]}]
+  or another agent (`agent:ROLE`) changed, what the operator saved or
+  refused.  Not the agent's own changes coming back, a run that has only
+  started, a block the operator let run (its result follows), or what
+  was decided about another agent's block."
+  [{:keys [event phase causes decision agents]}]
   (case event
     "run"    (= "end" phase)
-    "change" (boolean (some #{"operator"} causes))
-    "gate"   (contains? #{"declined" "refused"} decision)
+    "change" (boolean (some #(or (= "operator" %) (str/starts-with? (str %) "agent:")) causes))
+    "gate"   (and (contains? #{"declined" "refused"} decision) (own? agents))
     "edit"   false
     true))
 

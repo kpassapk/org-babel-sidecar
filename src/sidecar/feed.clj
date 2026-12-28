@@ -4,7 +4,7 @@
   babashka ships.
 
       FEED/                    the sidecar writes, the sandbox reads (ro)
-        status.json            {feed, notebook, attached, epoch, heartbeat, seq}
+        status.json            {feed, role, notebook, attached, epoch, heartbeat, seq}
         events.jsonl           one event per line, in seq order
         events.prev.jsonl      the feed before this one
         outputs/<run>.json     one run: status, output, stderr, input
@@ -85,11 +85,19 @@
 
 ;;; The sidecar's side
 
+(defn- status
+  "What status.json says of `feed`'s state, with `heartbeat`."
+  [{:keys [name role notebook epoch seq attached]} heartbeat]
+  (cond-> {:feed name :notebook notebook :attached attached :epoch epoch
+           :heartbeat heartbeat :seq seq}
+    role (assoc :role role)))
+
 (defn open!
-  "Start a feed in `dir` for the agent `name` on `notebook`, a file name.
-  The feed that was there becomes events.prev.jsonl; its outputs,
-  replies and notebook go.  Returns the feed, an atom."
-  [dir {:keys [name notebook]}]
+  "Start a feed in `dir` for the agent `name` on `notebook`, a file name;
+  `role` is the agent's role on it.  The feed that was there becomes
+  events.prev.jsonl; its outputs, replies and notebook go.  Returns the
+  feed, an atom."
+  [dir {:keys [name role notebook]}]
   (let [dir   (fs/path dir)
         epoch (now)]
     (fs/create-dirs dir)
@@ -99,20 +107,15 @@
       (fs/delete-tree (fs/path dir sub))
       (fs/create-dirs (fs/path dir sub)))
     (spit (str (fs/path dir events-file)) "")
-    (let [feed (atom {:dir (str dir) :name name :notebook notebook
+    (let [feed (atom {:dir (str dir) :name name :role role :notebook notebook
                       :epoch epoch :seq 0 :attached true})]
-      (put-json! (fs/path dir status-file)
-                 {:feed name :notebook notebook :attached true :epoch epoch
-                  :heartbeat epoch :seq 0})
+      (put-json! (fs/path dir status-file) (status @feed epoch))
       feed)))
 
 (defn heartbeat!
   "Rewrite status.json: the feed is alive, and this is its last seq."
   [feed]
-  (let [{:keys [dir name notebook epoch seq attached]} @feed]
-    (put-json! (fs/path dir status-file)
-               {:feed name :notebook notebook :attached attached :epoch epoch
-                :heartbeat (now) :seq seq})))
+  (put-json! (fs/path (:dir @feed) status-file) (status @feed (now))))
 
 (defn append!
   "Add `event`, a map, to the feed, with the next seq; return it as written."

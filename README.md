@@ -13,7 +13,7 @@ things:
 - **An agent on a buffer**: a container with no credentials reads the
   buffer's text and each run's output, and asks for edits. Emacs applies
   them, marks what the agent wrote, and asks you before a block it wrote
-  or changed is run.
+  or changed is run. A buffer can have several agents, one per role.
 
 It is the successor of [devops.bb](https://github.com/kpassapk/devops.bb).
 Nothing goes in your init file: the Emacs side is loaded over the
@@ -81,18 +81,18 @@ sidecar console [--dir D] [--server S] [--no-box]
                                         ┃ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ┃  4 Problems  1
  5 Agents  1                            ┃ 11:21:00 ✗ run     host-facts.org:10  cannot reach db
-● host-facts  host-f… behind 2  edits 3 ┃
+● host-facts doc  ho… behind 2  edits 3 ┃
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  ⏎ output  e emacs                                                                   tab pane  ? help  q quit
 ```
 
 | Pane | Shows |
 |---|---|
-| **Index** | the org files under `--dir`, newest first, and notebooks open in Emacs from elsewhere. A denote name gives the title and tags; `#+TITLE` and `#+FILETAGS` win. `◉` you are in it, `●` open, `*` unsaved, `▶` running, `✗` blocks whose last run failed, `@` its agent |
+| **Index** | the org files under `--dir`, newest first, and notebooks open in Emacs from elsewhere. A denote name gives the title and tags; `#+TITLE` and `#+FILETAGS` win. `◉` you are in it, `●` open, `*` unsaved, `▶` running, `✗` blocks whose last run failed, `@` its agent, or how many it has |
 | **Notebook** | one file's headings and blocks, from the buffer's text when it has unsaved edits. Each block has its last run; `▌` is where your point is |
 | **Runs** | every block run, newest first: sync, async, and the blocks a `:var` reference ran (`↳`) |
 | **Problems** | failed runs, Emacs errors and warnings in notebooks, blocks the gate refused, edits refused as unsafe, agents that stopped |
-| **Agents** | each attachment: its state, how many events the agent has not acked, edits applied and refused |
+| **Agents** | each attachment: its role, its state, how many events the agent has not acked, edits applied and refused |
 
 Under 100 columns only the pane with the keyboard is shown.
 
@@ -104,7 +104,7 @@ Under 100 columns only the pane with the keyboard is shown.
 | `e` | show it in Emacs |
 | `/` | filter the index |
 | `f` | the notebook pane follows where you are in Emacs (on at start) |
-| `a` | attach an agent to the notebook |
+| `a` | attach an agent to the notebook; on one that has an agent, another, in a role you name |
 | `s` `d` | agents: open the agent's terminal in a tmux window (or say the command); detach |
 | `r` `?` `q` | read again; help; quit |
 
@@ -117,7 +117,8 @@ each, without the console.
 ## Working with an agent
 
 1. `a` on a notebook. The sidecar starts a container named
-   `sidecar-NAME`; the mode line of the buffer says `agent:NAME`.
+   `sidecar-NAME`; the mode line of the buffer says `doc:NAME`, the
+   agent's role and name.
 2. `s` on the agent (or `podman exec -it sidecar-NAME claude`), and say
    what you want. The image has the `sidecar-notebook` skill, which
    teaches the loop.
@@ -133,6 +134,31 @@ Without a container (`--no-box`, or `sidecar attach FILE --no-box`), the
 feed and outbox directories are shown instead, for whatever mounts them.
 `sidecar box …` runs the agent's commands on the host with
 `SIDECAR_FEED` and `SIDECAR_OUTBOX` set, which is how the tests drive it.
+
+### Two agents on one notebook
+
+A notebook has one agent per role. The first is the `doc` agent. `a`
+again on the notebook asks the role of another (`code`, say), and
+`sidecar attach FILE --role code` attaches one without the console. A
+notebook's agents can be of one sidecar or of several. A role that is
+taken is refused.
+
+- Each agent has its own name (unless you give one, the notebook's,
+  with `-ROLE` after it for a role other than `doc`), and with it its
+  own container, feed, outbox and cursor. What happens in the buffer
+  goes to every agent's feed.
+- Each agent's text is marked as its own: the bar beside it has the
+  color of the role (`sidecar-role-faces`; `sidecar-agent-code` for
+  `code`, `sidecar-agent` for the rest), and the gate says whose block
+  it asks about. Where two agents wrote on a line, the bar is of the
+  one that wrote last.
+- The mode line has each agent as `ROLE:NAME`, with `!` while text of
+  that role is not accepted.
+- An agent is told of another's edit as `change agent:ROLE`, and is
+  woken by it as by yours. Its own edit is `change agent`, and wakes
+  nobody. A block you decline to run is told to the agent whose block
+  it is.
+- Detaching one agent leaves the others attached.
 
 ### What the agent can and cannot do
 
@@ -192,7 +218,7 @@ and podless's own listener stay too, as podless-emacs documents.
 |---|---|
 | `sidecar console [--dir D] [--server S] [--no-box]` | the console |
 | `sidecar events [--server S] [--json] [--count N]` | a line per event |
-| `sidecar attach FILE [--name N] [--no-box] [--root D] [--server S]` | attach an agent without the console, until stopped. `--root` is where its feed and outbox go, as `D/NAME/feed` and `D/NAME/outbox` (default: the cache), for a container of your own that mounts them |
+| `sidecar attach FILE [--name N] [--role R] [--no-box] [--root D] [--server S]` | attach an agent without the console, until stopped. `--role` is its role on the notebook (default `doc`), one agent per role. `--root` is where its feed and outbox go, as `D/NAME/feed` and `D/NAME/outbox` (default: the cache), for a container of your own that mounts them |
 | `sidecar image` | build the sandbox image (`SIDECAR_ENGINE`, `SIDECAR_IMAGE`) |
 | `sidecar box …` | the agent's commands, on the host |
 
@@ -200,7 +226,7 @@ In the sandbox, `sidecar` is the agent's:
 
 | Command | Answers |
 |---|---|
-| `sidecar status` | the feed, the notebook's path, `attached`, the cursor, `behind` |
+| `sidecar status` | the feed, the agent's `role`, the notebook's path, `attached`, the cursor, `behind` |
 | `sidecar notebook` | the path of the notebook's text |
 | `sidecar follow [--wake [MS]] [--once \| --count N] [--json] [--after SEQ]` | a line per event after the cursor; `--wake` batches, and prints only what needs action |
 | `sidecar ack SEQ` | events up to SEQ are handled |
@@ -220,7 +246,7 @@ The files and events are described in [doc/protocol.md](doc/protocol.md).
 | `sidecar.index` | the org files of a directory |
 | `sidecar.view` | state → screen text; pure |
 | `sidecar.console` | the charm.clj loop: keys, timers, commands |
-| `sidecar.agent` | attachments: buffer → feed, outbox → buffer |
+| `sidecar.agent` | attachments, one per role on a buffer: buffer → feeds, outbox → buffer |
 | `sidecar.feed` | the feed's and outbox's files, for both sides |
 | `sidecar.sandbox` | the container |
 | `sidecar.box` | the agent's commands |

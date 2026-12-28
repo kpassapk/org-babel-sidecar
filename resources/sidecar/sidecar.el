@@ -6,9 +6,12 @@
 ;;   - tells the sidecar what happens in org notebooks (org-mode buffers
 ;;     that visit a file): block runs and their results, edits, saves,
 ;;     reverts, where the operator is;
-;;   - applies the edits of an agent attached to a buffer, one undo step
-;;     each, and marks the text they wrote;
-;;   - asks before a block the agent wrote or changed is run (the gate).
+;;   - applies the edits of the agents attached to a buffer, one undo
+;;     step each, and marks the text each of them wrote as its own;
+;;   - asks before a block an agent wrote or changed is run (the gate).
+;;
+;; A buffer has one agent per role at most: a second agent attaches in
+;; another role, with its own name.
 ;;
 ;; The hooks and advice that report are removed when the last sidecar
 ;; disconnects.  The gate stays for as long as this file is loaded: text
@@ -40,7 +43,22 @@
 
 (defface sidecar-agent
   '((t :inherit warning))
-  "Face of the bar beside text an agent wrote that is not accepted yet."
+  "Face of the bar beside text an agent wrote that is not accepted yet.
+An agent whose role is in `sidecar-role-faces' has the face named there."
+  :group 'sidecar)
+
+(defface sidecar-agent-code
+  '((t :inherit font-lock-function-name-face))
+  "Face of the bar beside text the agent in the role \"code\" wrote."
+  :group 'sidecar)
+
+(defconst sidecar-default-role "doc"
+  "The role of an agent that is attached without one.")
+
+(defcustom sidecar-role-faces '(("code" . sidecar-agent-code))
+  "The face of the bar beside an agent's text, by the agent's role.
+A role that is not here has `sidecar-agent'."
+  :type '(alist :key-type string :value-type face)
   :group 'sidecar)
 
 (defcustom sidecar-max-output (* 256 1024)
@@ -66,8 +84,23 @@ WHAT says why it is asked.  Returns non-nil for yes.")
   "The podless connection ids of the sidecars attached to this Emacs.")
 
 (defvar sidecar--attached (make-hash-table :test 'eq)
-  "Base buffer to its attachment, a plist: :name, :causes, :timer.
+  "Base buffer to its attachments, a plist: :agents, :causes, :timer.
+:agents is a list of plists with :name and :role, one per role at most.
+:causes is who changed the buffer since its text was sent: `operator',
+`run', and the role, a string, of each agent whose edit was applied.
 Global, not buffer-local: `revert-buffer' kills buffer-locals.")
+
+;; A buffer attached by a sidecar.el from before roles has one agent,
+;; under :name.  That sidecar may still be running.
+(maphash (lambda (buffer att)
+           (when (and (plist-member att :name) (not (plist-member att :agents)))
+             (puthash buffer
+                      (list :agents (list (list :name (plist-get att :name)
+                                                :role sidecar-default-role))
+                            :causes (plist-get att :causes)
+                            :timer (plist-get att :timer))
+                      sidecar--attached)))
+         sidecar--attached)
 
 (defvar sidecar--run nil
   "The run in progress, a plist, while `org-babel-execute-src-block' runs.")
@@ -84,11 +117,18 @@ Global, not buffer-local: `revert-buffer' kills buffer-locals.")
 (defvar sidecar--cause nil
   "Who is changing the buffer now: nil, the operator; `run'; or `agent'.")
 
+(defvar sidecar--writer nil
+  "The role of the agent whose edit is being applied, or nil.")
+
+(defvar sidecar--marks 0
+  "How many marks were made: each agent overlay has its number.")
+
 (defvar sidecar--last-error nil
   "The error of the last failed run, so it is not reported twice.")
 
 (defvar sidecar--reverting (make-hash-table :test 'eq :weakness 'key)
-  "Buffer to the agent-written texts it held before a revert.")
+  "Buffer to the agent-written texts it held before a revert.
+Each is (TEXT . ROLE), the oldest mark first.")
 
 (defvar sidecar--focus nil
   "The (FILE . LINE) last told as the operator's place.")
@@ -196,14 +236,29 @@ lines around a long one are Org's, not the block's output."
 
 ;;;; ---------------------------------------------------------------- agent text
 ;;
-;; Text an agent wrote carries an overlay with `sidecar-agent'.  A block
-;; the agent touched is marked whole, so that deleting one word from a
-;; block (`--dry-run', say) is seen as much as writing one.
+;; Text an agent wrote carries an overlay with `sidecar-agent', and the
+;; agent's role in `sidecar-role': each agent's text is marked as its
+;; own.  A block an agent touched is marked whole, so that deleting one
+;; word from a block (`--dry-run', say) is seen as much as writing one.
 
 (defun sidecar--agent-overlays (beg end)
   "The agent overlays that overlap BEG..END."
   (seq-filter (lambda (o) (overlay-get o 'sidecar-agent))
               (overlays-in beg end)))
+
+(defun sidecar--role (overlay)
+  "The role of the agent that made OVERLAY, an agent overlay."
+  (or (overlay-get overlay 'sidecar-role) sidecar-default-role))
+
+(defun sidecar--by-age (overlays)
+  "OVERLAYS, agent overlays, the oldest mark first."
+  (sort (copy-sequence overlays)
+        (lambda (a b) (< (or (overlay-get a 'sidecar-mark) 0)
+                         (or (overlay-get b 'sidecar-mark) 0)))))
+
+(defun sidecar--roles (overlays)
+  "The roles of the agents that made OVERLAYS, each role once."
+  (delete-dups (mapcar #'sidecar--role (sidecar--by-age overlays))))
 
 (defun sidecar--any-agent-text-p ()
   "Whether the current buffer holds agent text that is not accepted."
@@ -211,20 +266,32 @@ lines around a long one are Org's, not the block's output."
     (widen)
     (and (sidecar--agent-overlays (point-min) (point-max)) t)))
 
+(defun sidecar--text-roles ()
+  "The roles of the agents whose text here is not accepted."
+  (save-restriction
+    (widen)
+    (sidecar--roles (sidecar--agent-overlays (point-min) (point-max)))))
+
 ;; The bar beside agent text is drawn a line at a time, by an overlay on
 ;; the line's first character.  `line-prefix' on the agent overlay would
 ;; draw it too, but hides the `line-prefix' of `org-indent-mode', a text
 ;; property, and with it the indentation.  On a graphic frame the bar is
 ;; in the fringe; a terminal has none, and shows it before the text.
+;; Its face is of the agent's role; where two agents wrote on a line, of
+;; the one that wrote last.
 
 (when (fboundp 'define-fringe-bitmap)
   (define-fringe-bitmap 'sidecar-bar [#b11100000] nil nil '(center t)))
 
-(defconst sidecar--bar
-  (propertize "▎" 'face 'sidecar-agent
-              'display '(when (display-graphic-p)
-                          left-fringe sidecar-bar sidecar-agent))
-  "The bar of a line the agent wrote.")
+(defun sidecar--role-face (role)
+  "The face of the bar beside the text of the agent in ROLE."
+  (or (cdr (assoc role sidecar-role-faces)) 'sidecar-agent))
+
+(defun sidecar--bar (face)
+  "The bar of a line an agent wrote, in FACE."
+  (propertize "▎" 'face face
+              'display `(when (display-graphic-p)
+                          left-fringe sidecar-bar ,face)))
 
 (defun sidecar--bars (beg end)
   "Draw again the bars of the lines of BEG..END."
@@ -240,13 +307,17 @@ lines around a long one are Org's, not the block's output."
             (delete-overlay o)))
         (goto-char b)
         (while (< (point) e)
-          (when (sidecar--agent-overlays
-                 (point) (min (1+ (line-end-position)) (point-max)))
+          (when-let* ((marks (sidecar--agent-overlays
+                              (point)
+                              (min (1+ (line-end-position)) (point-max)))))
             ;; on the first character, and moving with it
-            (let ((o (make-overlay (point) (1+ (point)) nil t nil)))
+            (let ((o (make-overlay (point) (1+ (point)) nil t nil))
+                  (newest (car (last (sidecar--by-age marks)))))
               (overlay-put o 'sidecar-bar t)
               (overlay-put o 'evaporate t)
-              (overlay-put o 'before-string sidecar--bar)))
+              (overlay-put o 'before-string
+                           (sidecar--bar
+                            (sidecar--role-face (sidecar--role newest))))))
           (forward-line 1))))))
 
 (defun sidecar--on-agent-change (_overlay after beg end &optional _len)
@@ -254,14 +325,19 @@ lines around a long one are Org's, not the block's output."
   (when after
     (sidecar--bars beg end)))
 
-(defun sidecar--overlay (beg end)
-  "Mark BEG..END as written by the agent."
+(defun sidecar--overlay (beg end &optional role mark)
+  "Mark BEG..END as written by the agent in ROLE, default the one writing.
+MARK is the number of a mark that is made again; a new mark is the newest."
   (when (< beg end)
-    (let ((o (make-overlay beg end nil t nil)))
+    (let ((o (make-overlay beg end nil t nil))
+          (role (or role sidecar--writer sidecar-default-role)))
       (overlay-put o 'sidecar-agent t)
+      (overlay-put o 'sidecar-role role)
+      (overlay-put o 'sidecar-mark (or mark (cl-incf sidecar--marks)))
       (overlay-put o 'evaporate t)
       (overlay-put o 'modification-hooks '(sidecar--on-agent-change))
-      (overlay-put o 'help-echo "Written by the agent; M-x sidecar-accept")
+      (overlay-put o 'help-echo
+                   (format "Written by the %s agent; M-x sidecar-accept" role))
       (sidecar--bars beg end)
       o)))
 
@@ -282,13 +358,21 @@ lines around a long one are Org's, not the block's output."
     regions))
 
 (defun sidecar--mark (beg end)
-  "Mark what an edit of BEG..END wrote: the text, and each block it touched."
+  "Mark what an edit of BEG..END wrote: the text, and each block it touched.
+The marks are of the agent that is writing."
   (sidecar--overlay beg end)
-  (pcase-dolist (`(,b . ,e) (sidecar--blocks-touching beg end))
-    (unless (cl-some (lambda (o) (and (<= (overlay-start o) b)
-                                      (>= (overlay-end o) e)))
-                     (sidecar--agent-overlays b e))
-      (sidecar--overlay b e)))
+  (let ((role (or sidecar--writer sidecar-default-role)))
+    (pcase-dolist (`(,b . ,e) (sidecar--blocks-touching beg end))
+      (let ((own (cl-find-if (lambda (o) (and (<= (overlay-start o) b)
+                                              (>= (overlay-end o) e)
+                                              (equal (sidecar--role o) role)))
+                             (sidecar--agent-overlays b e))))
+        (if (not own)
+            (sidecar--overlay b e)
+          ;; this agent's mark is over the block already, and is the
+          ;; newest there again
+          (overlay-put own 'sidecar-mark (cl-incf sidecar--marks))
+          (sidecar--bars b e)))))
   (force-mode-line-update))
 
 (defun sidecar--clear (beg end)
@@ -300,13 +384,15 @@ An overlay that reaches past it keeps what is outside."
       (cond ((and (>= ob beg) (<= oe end)) (delete-overlay o))
             ((< ob beg)
              (move-overlay o ob beg)
-             (when (> oe end) (sidecar--overlay end oe)))
+             (when (> oe end)
+               (sidecar--overlay end oe (sidecar--role o)
+                                 (overlay-get o 'sidecar-mark))))
             (t (move-overlay o end oe)))))
   (sidecar--bars beg end)
   (force-mode-line-update))
 
 (defun sidecar-accept (beg end)
-  "Accept the agent's text in the region, or the block or text at point.
+  "Accept the agents' text in the region, or the block or text at point.
 Accepted text is no longer asked about before it runs."
   (interactive
    (cond ((use-region-p) (list (region-beginning) (region-end)))
@@ -318,20 +404,22 @@ Accepted text is no longer asked about before it runs."
                   (list (apply #'min (mapcar #'overlay-start os))
                         (apply #'max (mapcar #'overlay-end os)))
                 (user-error "No agent text here"))))))
-  (sidecar--clear beg end)
-  (when (sidecar--notebook-p)
-    (sidecar--publish "gate" :decision "accepted" :file (sidecar--file)
-                      :line (line-number-at-pos beg t))))
+  (let ((roles (sidecar--roles (sidecar--agent-overlays beg end))))
+    (sidecar--clear beg end)
+    (when (sidecar--notebook-p)
+      (sidecar--publish "gate" :decision "accepted" :file (sidecar--file)
+                        :line (line-number-at-pos beg t)
+                        :agents (vconcat roles)))))
 
 (defun sidecar-accept-buffer ()
-  "Accept all of the agent's text in this buffer."
+  "Accept all of the agents' text in this buffer."
   (interactive)
   (save-restriction
     (widen)
     (sidecar-accept (point-min) (point-max))))
 
 (defun sidecar-next-agent-text ()
-  "Move to the next text the agent wrote that is not accepted."
+  "Move to the next text an agent wrote that is not accepted."
   (interactive)
   (let ((pos (next-single-char-property-change (point) 'sidecar-agent)))
     (unless (get-char-property pos 'sidecar-agent)
@@ -341,7 +429,8 @@ Accepted text is no longer asked about before it runs."
       (user-error "No more agent text"))))
 
 ;; A revert replaces the buffer's text, and overlays with it.  The texts
-;; are kept across it and marked again where they still stand.
+;; are kept across it, each with its agent's role, and marked again where
+;; they still stand.
 
 (defun sidecar--before-revert ()
   (when (sidecar--any-agent-text-p)
@@ -350,23 +439,25 @@ Accepted text is no longer asked about before it runs."
       (puthash (current-buffer)
                (delete-dups
                 (mapcar (lambda (o)
-                          (buffer-substring-no-properties
-                           (overlay-start o) (overlay-end o)))
-                        (sidecar--agent-overlays (point-min) (point-max))))
+                          (cons (buffer-substring-no-properties
+                                 (overlay-start o) (overlay-end o))
+                                (sidecar--role o)))
+                        (sidecar--by-age
+                         (sidecar--agent-overlays (point-min) (point-max)))))
                sidecar--reverting))))
 
 (defun sidecar--after-revert ()
-  (when-let* ((texts (gethash (current-buffer) sidecar--reverting)))
+  (when-let* ((marks (gethash (current-buffer) sidecar--reverting)))
     (remhash (current-buffer) sidecar--reverting)
     (save-excursion
       (save-restriction
         (widen)
         (remove-overlays (point-min) (point-max) 'sidecar-agent t)
         (remove-overlays (point-min) (point-max) 'sidecar-bar t)
-        (dolist (text texts)
+        (pcase-dolist (`(,text . ,role) marks)
           (goto-char (point-min))
           (when (search-forward text nil t)
-            (sidecar--overlay (match-beginning 0) (match-end 0)))))))
+            (sidecar--overlay (match-beginning 0) (match-end 0) role))))))
   (sidecar--on-revert))
 
 (add-hook 'before-revert-hook #'sidecar--before-revert)
@@ -437,6 +528,13 @@ or call in `%s'" (string-trim line))))))
                                (window-height . fit-window-to-buffer)))
       (y-or-n-p "Run this block? "))))
 
+(defun sidecar--agents-phrase (roles)
+  "The agents in ROLES, as the gate names them: \"doc and code agents\"."
+  (if (cdr roles)
+      (format "%s and %s agents"
+              (string-join (butlast roles) ", ") (car (last roles)))
+    (format "%s agent" (car roles))))
+
 (defun sidecar--gate (pos)
   "Ask before the block at POS runs, if an agent wrote or changed it.
 Signals a `user-error' when the operator says no, or when the block may
@@ -451,15 +549,19 @@ not run at all.  Does nothing in a buffer without agent text."
               (_ (when callee-pos
                    (pcase (sidecar--block-region callee-pos)
                      (`(,_ ,b ,e ,_) (push (cons b e) regions)))))
-              (touched (cl-some (lambda (r)
-                                  (sidecar--agent-overlays (car r) (cdr r)))
-                                regions))
+              (touched (mapcan (lambda (r)
+                                 (sidecar--agent-overlays (car r) (cdr r)))
+                               regions))
               (noweb (and (not touched)
                           (string-match-p
                            "<<[^ \t\n][^\n]*>>"
                            (or (org-element-property :value el) ""))))
               (line (line-number-at-pos beg t))
-              (file (sidecar--file)))
+              (file (sidecar--file))
+              ;; whose text the question is about
+              (roles (cond (touched (sidecar--roles touched))
+                           (noweb (sidecar--text-roles))))
+              (agents (vconcat roles)))
          (when (or touched noweb)
            (when-let* ((refusal (sidecar--elisp-refusal
                                  (mapconcat (lambda (r)
@@ -467,21 +569,22 @@ not run at all.  Does nothing in a buffer without agent text."
                                                (car r) (cdr r)))
                                             regions "\n"))))
              (sidecar--publish "gate" :decision "refused" :file file
-                               :line line :reason refusal)
+                               :line line :reason refusal :agents agents)
              (user-error "sidecar: not run: %s" refusal))
            (if (funcall sidecar-confirm-function (current-buffer) beg end
                         (if touched
-                            "The agent wrote or changed this block, and you \
-have not run it since."
+                            (format "The %s wrote or changed this block, and \
+you have not run it since."
+                                    (sidecar--agents-phrase roles))
                           "This block has noweb references, and the buffer \
 holds agent text you have not accepted."))
                (progn
                  (when touched
                    (pcase-dolist (`(,b . ,e) regions) (sidecar--clear b e)))
                  (sidecar--publish "gate" :decision "approved" :file file
-                                   :line line))
+                                   :line line :agents agents))
              (sidecar--publish "gate" :decision "declined" :file file
-                               :line line)
+                               :line line :agents agents)
              (user-error "sidecar: not run"))))))))
 
 ;;;; ---------------------------------------------------------------- runs
@@ -878,8 +981,7 @@ EVENT is `start' or `end', and RUN devops.el's plist of the run."
                 (list :file (sidecar--file)
                       :buffer (buffer-name)
                       :modified (and (buffer-modified-p) t)
-                      :attached (plist-get (gethash buffer sidecar--attached)
-                                           :name)
+                      :attached (vconcat (sidecar--agents buffer))
                       :agent-text (sidecar--any-agent-text-p)))))
           (buffer-list)))))
 
@@ -917,21 +1019,43 @@ EVENT is `start' or `end', and RUN devops.el's plist of the run."
 ;;;; ---------------------------------------------------------------- attachments
 ;;
 ;; An attached buffer's text goes to the sidecar soon after each change,
-;; with who made the changes, and the sidecar may apply an agent's edits
-;; to it.
+;; with who made the changes, and the sidecar may apply to it the edits
+;; of its agents: one agent per role, each under its own name.
+
+(defun sidecar--agents (&optional buffer)
+  "The agents BUFFER is attached to: a list of plists with :name and :role."
+  (let ((buffer (or buffer (current-buffer))))
+    (plist-get (gethash (or (buffer-base-buffer buffer) buffer)
+                        sidecar--attached)
+               :agents)))
 
 (defun sidecar--mode-line ()
-  "What the mode line says in an attached buffer, or one with agent text."
-  (let ((att (gethash (or (buffer-base-buffer) (current-buffer))
-                      sidecar--attached))
-        (pending (and (derived-mode-p 'org-mode) (sidecar--any-agent-text-p))))
-    (when (or att pending)
-      (concat " "
-              (propertize (if att
-                              (format "agent:%s" (plist-get att :name))
-                            "agent text")
-                          'face (if pending 'warning 'success))
-              (if pending "!" "")))))
+  "What the mode line says in an attached buffer, or one with agent text.
+Each agent is there as ROLE:NAME, with `!' while text of its role is not
+accepted."
+  (let* ((agents (sidecar--agents))
+         (pending (and (derived-mode-p 'org-mode) (sidecar--text-roles)))
+         (entry (lambda (text unaccepted)
+                  (if unaccepted
+                      (concat (propertize text 'face 'warning) "!")
+                    (propertize text 'face 'success)))))
+    (when (or agents pending)
+      (concat
+       " "
+       (string-join
+        (append
+         (mapcar (lambda (a)
+                   (funcall entry
+                            (format "%s:%s" (plist-get a :role)
+                                    (plist-get a :name))
+                            (member (plist-get a :role) pending)))
+                 agents)
+         ;; text of an agent that is not attached any more
+         (when (cl-set-difference
+                pending (mapcar (lambda (a) (plist-get a :role)) agents)
+                :test #'equal)
+           (list (funcall entry "agent text" t))))
+        " ")))))
 
 (defconst sidecar--mode-line-entry '(:eval (sidecar--mode-line)))
 
@@ -940,7 +1064,9 @@ EVENT is `start' or `end', and RUN devops.el's plist of the run."
         (append mode-line-misc-info (list sidecar--mode-line-entry))))
 
 (defun sidecar--send-text (buffer)
-  "Send BUFFER's text to the sidecar, with the causes of its changes."
+  "Send BUFFER's text to the sidecar, with the causes of its changes.
+An agent's edit is the cause `agent', and :agents has the roles of the
+agents whose edits these are."
   (when (buffer-live-p buffer)
     (when-let* ((att (gethash buffer sidecar--attached)))
       (with-current-buffer buffer
@@ -954,10 +1080,13 @@ EVENT is `start' or `end', and RUN devops.el's plist of the run."
             (sidecar--publish
              "text"
              :file (sidecar--file)
-             :name (plist-get att :name)
              :tick (buffer-chars-modified-tick)
              :modified (and (buffer-modified-p) t)
-             :causes (vconcat (mapcar #'symbol-name causes))
+             :causes (vconcat (delete-dups
+                               (mapcar (lambda (c)
+                                         (if (stringp c) "agent" (symbol-name c)))
+                                       causes)))
+             :agents (vconcat (seq-filter #'stringp causes))
              :text (buffer-substring-no-properties (point-min)
                                                    (point-max)))))))))
 
@@ -967,8 +1096,11 @@ EVENT is `start' or `end', and RUN devops.el's plist of the run."
          (att (gethash buffer sidecar--attached)))
     (when att
       (let ((causes (plist-get att :causes))
-            (cause (or sidecar--cause 'operator)))
-        (unless (memq cause causes)
+            (cause (cond ((eq sidecar--cause 'agent)
+                          (or sidecar--writer sidecar-default-role))
+                         (sidecar--cause)
+                         (t 'operator))))
+        (unless (member cause causes)
           (setq att (plist-put att :causes (cons cause causes))))
         (unless (plist-get att :timer)
           (setq att (plist-put att :timer
@@ -976,35 +1108,54 @@ EVENT is `start' or `end', and RUN devops.el's plist of the run."
                                                buffer))))
         (puthash buffer att sidecar--attached)))))
 
-(defun sidecar-attach (file name)
+(defun sidecar-attach (file name &optional role)
   "Attach the buffer visiting FILE to the agent NAME; return its text.
-The file is opened if no buffer visits it."
-  (let ((buffer (or (sidecar--buffer file) (find-file-noselect file))))
+ROLE is the agent's role, default `sidecar-default-role'.  A buffer has
+one agent per role at most: another agent in ROLE is refused, and NAME
+attached again takes its own place.  The file is opened if no buffer
+visits it."
+  (let ((buffer (or (sidecar--buffer file) (find-file-noselect file)))
+        (role (or role sidecar-default-role)))
     (with-current-buffer buffer
       (unless (derived-mode-p 'org-mode)
         (error "sidecar: %s is not an org buffer" file))
-      (let ((other (gethash buffer sidecar--attached)))
-        (when (and other (not (equal (plist-get other :name) name)))
-          (error "sidecar: %s is attached to %s" file (plist-get other :name))))
-      (puthash buffer (list :name name :causes nil :timer nil)
-               sidecar--attached)
+      (let* ((att (or (gethash buffer sidecar--attached)
+                      (list :agents nil :causes nil :timer nil)))
+             (others (cl-remove name (plist-get att :agents) :test #'equal
+                                :key (lambda (a) (plist-get a :name))))
+             (holder (cl-find role others :test #'equal
+                              :key (lambda (a) (plist-get a :role)))))
+        (when holder
+          (error "sidecar: %s has the %s agent %s; a notebook has one agent \
+per role" file role (plist-get holder :name)))
+        (puthash buffer
+                 (plist-put att :agents
+                            (append others (list (list :name name :role role))))
+                 sidecar--attached))
       (add-hook 'after-change-functions #'sidecar--after-change)
       (force-mode-line-update)
       (sidecar-text file))))
 
-(defun sidecar--detach-buffer (buffer)
+(defun sidecar--detach-buffer (buffer &optional name)
+  "End BUFFER's attachment to the agent NAME, or to all of its agents."
   (when-let* ((att (gethash buffer sidecar--attached)))
-    (when (timerp (plist-get att :timer))
-      (cancel-timer (plist-get att :timer)))
-    (remhash buffer sidecar--attached)
-    (when (zerop (hash-table-count sidecar--attached))
-      (remove-hook 'after-change-functions #'sidecar--after-change))
+    (let ((left (and name
+                     (cl-remove name (plist-get att :agents) :test #'equal
+                                :key (lambda (a) (plist-get a :name))))))
+      (if left
+          (puthash buffer (plist-put att :agents left) sidecar--attached)
+        (when (timerp (plist-get att :timer))
+          (cancel-timer (plist-get att :timer)))
+        (remhash buffer sidecar--attached)
+        (when (zerop (hash-table-count sidecar--attached))
+          (remove-hook 'after-change-functions #'sidecar--after-change))))
     (force-mode-line-update t)))
 
-(defun sidecar-detach (file)
-  "Detach the buffer visiting FILE.  Agent text stays marked."
+(defun sidecar-detach (file &optional name)
+  "Detach the buffer visiting FILE from the agent NAME, or from all of them.
+Agent text stays marked."
   (when-let* ((buffer (sidecar--buffer file)))
-    (sidecar--detach-buffer buffer)
+    (sidecar--detach-buffer buffer name)
     t))
 
 ;;;; ---------------------------------------------------------------- edits
@@ -1090,18 +1241,27 @@ read it again"))
       ;; where the text itself starts, after the blank line before it
       (+ at (length gap)))))
 
-(defun sidecar-apply-edit (file edit)
-  "Apply EDIT, a map from an agent, to the attached buffer visiting FILE.
+(defun sidecar-apply-edit (file edit &optional name)
+  "Apply EDIT, a map from the agent NAME, to the attached buffer visiting FILE.
 EDIT has :op, \"replace\" (with :old and :new) or \"append\" (with :text
 and maybe :under, a vector of headings).  Returns a map with :line, where
-the change starts.  One undo undoes it."
-  (let ((buffer (sidecar--buffer file)))
-    (unless (and buffer (gethash buffer sidecar--attached))
-      (error "the notebook is not attached"))
+the change starts.  One undo undoes it.  What it writes is marked as the
+text of NAME's role.  NAME may be left out while the buffer has one agent."
+  (let* ((buffer (sidecar--buffer file))
+         (agents (and buffer (sidecar--agents buffer)))
+         (agent (if name
+                    (cl-find name agents :test #'equal
+                             :key (lambda (a) (plist-get a :name)))
+                  (and (null (cdr agents)) (car agents)))))
+    (unless agent
+      (error (if (and agents (not name))
+                 "the notebook has several agents, and the edit does not say whose it is"
+               "the notebook is not attached")))
     (with-current-buffer buffer
       (when buffer-read-only
         (error "the notebook is read-only"))
       (let ((op (gethash :op edit))
+            (sidecar--writer (plist-get agent :role))
             start)
         (save-excursion
           (save-restriction

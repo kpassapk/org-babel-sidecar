@@ -44,6 +44,7 @@ If the Monitor ends (it has a time limit), start it again. Nothing is lost.
 6 run error wb.org:51 77b0e1c2a9d4 [Host facts / Disk]
 9 change operator [Host facts / Disk] [Notes]
 10 save wb.org
+13 change agent:code [Review]
 11 gate declined wb.org:60
 ! ack 12
 ```
@@ -52,6 +53,7 @@ If the Monitor ends (it has a time limit), start it again. Nothing is lost.
 |---|---|---|
 | `run done`, `run error` | the operator ran a block; the id is the run | `sidecar output ID`, then continue |
 | `change operator [..]` | the operator edited under those headings | read the notebook again before you edit there |
+| `change agent:ROLE [..]` | another agent of this notebook, the one in that role, edited under those headings | read the notebook again before you edit there |
 | `gate declined` | the operator chose not to run your block | do not insist; ask, or propose something else |
 | `gate refused` | the block may not run as written | fix what the reason says |
 | `save`, `revert` | the file was saved or reloaded | usually nothing |
