@@ -46,15 +46,15 @@
     (try @done (finally (emacs/stop! link)))))
 
 (defn attach-opts
-  "The arguments of `sidecar attach`, as a map: :file, :name, :server,
-  :root, :box?; :bad is an argument it does not know."
+  "The arguments of `sidecar attach`, as a map: :file, :name, :role,
+  :server, :root, :box?; :bad is an argument it does not know."
   [args]
   (loop [[a & more] args
          opts {:box? true}]
     (cond
       (nil? a) opts
       (= "--no-box" a) (recur more (assoc opts :box? false))
-      (#{"--name" "--server" "--root"} a)
+      (#{"--name" "--role" "--server" "--root"} a)
       (if (seq more)
         (recur (rest more) (assoc opts (keyword (subs a 2)) (first more)))
         (assoc opts :bad a))
@@ -63,15 +63,17 @@
 
 (defn attach
   "Attach an agent to FILE's buffer and keep its feed going until stopped.
-  --root is the directory its feed and outbox go under, as NAME/feed and
+  --role is its role there (default doc): a buffer has one agent per
+  role, so a second `attach` of the same file names another.  --root is
+  the directory its feed and outbox go under, as NAME/feed and
   NAME/outbox, for a container of the caller's own that mounts them."
   [& args]
-  (let [{:keys [file name server root box? bad]} (attach-opts args)]
+  (let [{:keys [file name role server root box? bad]} (attach-opts args)]
     (when-not (and file (not bad) (fs/exists? file))
       (binding [*out* *err*]
         (when bad (println "error: not understood:" bad))
         (when (and file (not (fs/exists? file))) (println "error: no file" file))
-        (println "usage: sidecar attach FILE [--name N] [--no-box] [--root D] [--server S]"))
+        (println "usage: sidecar attach FILE [--name N] [--role R] [--no-box] [--root D] [--server S]"))
       (System/exit 2))
     (let [mgr  (atom nil)
           link (emacs/start! {:server server
@@ -85,7 +87,10 @@
                                            (when root {:root (str (fs/absolutize (fs/expand-home root)))}))))
           stop (fn [] (agent/stop! @mgr) (emacs/stop! link))]
       (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop))
-      (let [a (agent/attach! @mgr file {:name name :box? box?})]
+      (let [a (try (agent/attach! @mgr file {:name name :role role :box? box?})
+                   (catch clojure.lang.ExceptionInfo e
+                     (binding [*out* *err*] (println "error:" (ex-message e)))
+                     (System/exit 1)))]
         (println "feed  " (:feed a))
         (println "outbox" (:outbox a))
         (println (if (:shell a) (str "talk   " (:shell a)) "no sandbox: mount the two directories, or run `bb box` with SIDECAR_FEED and SIDECAR_OUTBOX"))

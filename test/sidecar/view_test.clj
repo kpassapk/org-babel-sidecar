@@ -30,7 +30,7 @@
    {:event "run" :phase "start" :id "ccc333" :file file :line 6 :name "os" :lang "sh"
     :outline ["Facts" "OS"] :body "uname -sr" :time "2026-11-14T11:22:58.000-0600"}
    {:event "focus" :file file :line 7}
-   {:event "agent" :name "host-facts" :file file :status "up" :behind 2 :applied 3 :refused 0
+   {:event "agent" :name "host-facts" :role "doc" :file file :status "up" :behind 2 :applied 3 :refused 0
     :box "sidecar-host-facts" :shell "podman exec -it sidecar-host-facts claude" :seq 9
     :feed "/c/feed" :outbox "/c/outbox"}])
 
@@ -69,11 +69,26 @@
             "                                        ┃ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ┃  4 Problems  1"
             " 5 Agents  1                            ┃ 11:21:00 ✗ run     host-facts.org:10  cannot reach db"
-            "● host-facts  host-f… behind 2  edits 3 ┃"
+            "● host-facts doc  ho… behind 2  edits 3 ┃"
             "                                        ┃"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             " ⏎ output  e emacs                                                                   tab pane  ? help  q quit"]
            lines))))
+
+(deftest two-agents-on-a-notebook
+  (let [s     (-> (state 110 24)
+                  (update :model model/add-event
+                          {:event "agent" :name "host-facts-code" :role "code" :file file :status "up"
+                           :behind 0 :applied 1 :refused 0 :seq 4 :feed "/c/code/feed" :outbox "/c/code/outbox"})
+                  (assoc-in [:ui :pane] :agents))
+        lines (screen s)]
+    (is (some #(str/starts-with? % "◉* Host facts  :ops         ▶1 ✗1 @2 2▸ ┃") lines)
+        "the index says how many agents the notebook has")
+    (is (some #(str/starts-with? % " 5 Agents  2 ") lines))
+    (is (some #(str/starts-with? % "● host-facts doc  ho… behind 2  edits 3 ┃") lines))
+    (is (some #(str/starts-with? % "● host-facts-code co… behind 0  edits 1 ┃") lines))
+    (is (some #(= " role     code" %)
+              (screen (assoc-in s [:ui :detail] {:kind :agent :id "host-facts-code" :scroll 0}))))))
 
 (deftest every-line-fills-the-width
   (doseq [[w h] [[110 30] [160 50] [80 24] [60 12] [100 20]]
@@ -127,5 +142,15 @@
     (let [filtered (-> s (assoc :scanned (:entries s)) (key "/") (key "s") (key "c") (key "r"))]
       (is (= ["scratch"] (map :title (:entries filtered))))
       (is (= 2 (count (:entries (key filtered :escape))))))
+    (let [asked (-> s (key "a"))
+          typed (-> asked (key "c") (key "o") (key "x") (key :backspace) (key "d") (key "e"))]
+      (is (= {:file file :text "" :taken ["doc"]} (get-in asked [:ui :role]))
+          "a on a notebook that has an agent asks the role of another")
+      (is (= "code" (get-in typed [:ui :role :text])))
+      (is (str/starts-with? (last (screen typed)) " Another agent, in the role code    ⏎ attach  esc cancel  · taken: doc"))
+      (is (nil? (get-in (key typed :escape) [:ui :role])))
+      (is (nil? (get-in (key asked :enter) [:ui :role])) "no role, no agent")
+      (is (= "Attaching…" (get-in (key typed :enter) [:ui :message])))
+      (is (= :index (get-in (key typed "3") [:ui :pane])) "the keys are the role's while it is asked"))
     (is (str/includes? (get-in (-> s (key "5") (key "d")) [:ui :confirm :question]) "host-facts"))
     (is (nil? (get-in (-> s (key "5") (key "d") (key "n")) [:ui :confirm])))))

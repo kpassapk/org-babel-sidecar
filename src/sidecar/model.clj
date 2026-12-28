@@ -3,10 +3,11 @@
   event, from Emacs or from the agent manager, and returns the model.
 
       {:emacs    {:status \"up\"|\"down\" :info {..} :error ..}
-       :buffers  {file {:buffer :modified :attached}}     open in Emacs
+       :buffers  {file {:buffer :modified :attached}}     open in Emacs;
+                                                          :attached [{:name :role}]
        :runs     {id run}  :order [id ..]                  oldest first
        :problems [{:kind :time :file :line :message ..}]   oldest first
-       :agents   {name {:file :status :behind :applied :refused ..}}
+       :agents   {name {:file :role :status :behind :applied :refused ..}}
        :focus    {:file :line :outline}}                   where the operator is"
   (:require [clojure.string :as str]))
 
@@ -125,8 +126,10 @@
         (first (filter #(and (not (:name %)) (same-code? body (:body %))) runs))
         (when-not name (first (filter #(and (not (:name %)) (= line (:line %))) runs))))))
 
-(defn agent-on [model file]
-  (first (filter #(= file (:file %)) (vals (:agents model)))))
+(defn agents-on
+  "The agents attached to `file`, one per role, by name."
+  [model file]
+  (sort-by :name (filter #(= file (:file %)) (vals (:agents model)))))
 
 (defn summary [model]
   {:running  (count (filter running? (vals (:runs model))))

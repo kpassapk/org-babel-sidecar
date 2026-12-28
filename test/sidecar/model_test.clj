@@ -53,7 +53,14 @@
   (let [m (play {:event "agent" :name "x" :file "/w/x.org" :status "up" :behind 0}
                 {:event "agent" :name "x" :file "/w/x.org" :status "up" :behind 3})]
     (is (= 3 (get-in m [:agents "x" :behind])))
-    (is (= "x" (:name (model/agent-on m "/w/x.org"))))
+    (is (= ["x"] (map :name (model/agents-on m "/w/x.org"))))
+    (is (= [["x" nil] ["x-code" "code"]]
+           (map (juxt :name :role)
+                (model/agents-on (model/add-event m {:event "agent" :name "x-code" :role "code"
+                                                     :file "/w/x.org" :status "up"})
+                                 "/w/x.org")))
+        "a notebook's agents, one per role")
+    (is (empty? (model/agents-on m "/w/y.org")))
     (is (empty? (:problems (model/add-event m {:event "edit" :name "x" :ok false :error "not found"})))
         "an edit that did not fit is the agent's business")
     (is (= ["edit"] (map :kind (:problems (model/add-event m {:event "edit" :name "x" :ok false :unsafe true

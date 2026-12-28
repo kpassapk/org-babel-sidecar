@@ -15,8 +15,8 @@ publish; `:file` is the file's truename.
 | `modify` | a buffer's first change since it was unmodified | `:line`, `:outline` |
 | `save`, `revert`, `open`, `kill` | the buffer is saved, reloaded, visited, killed | `:modified` |
 | `focus` | the selected window's point moved to another line of a notebook, once Emacs is idle | `:line`, `:outline` |
-| `text` | an attached buffer changed, 0.3 s after the first change | `:text`, `:tick`, `:causes`, `:modified` |
-| `gate` | the gate decided, or text was accepted | `:decision`, `:line`, `:reason` |
+| `text` | an attached buffer changed, 0.3 s after the first change | `:text`, `:tick`, `:causes`, `:agents`, `:modified` |
+| `gate` | the gate decided, or text was accepted | `:decision`, `:line`, `:reason`, `:agents` |
 | `problem` | a warning was displayed, or a command signalled in a notebook | `:kind`, `:message`, `:source` |
 
 A run has three phases:
@@ -61,11 +61,18 @@ run that caused this one, for a block run to resolve a `:var` reference.
 
 `:causes` of a `text` event says who changed the buffer since the last
 one: any of `operator`, `run` (a result was inserted) and `agent` (an
-edit was applied).
+edit was applied). With `agent`, `:agents` has the roles of the agents
+whose edits were applied. A buffer with several agents still has one
+`text` event per change.
 
 `:decision` is `approved` or `declined` (you were asked), `refused` (the
 block has Emacs Lisp in its header arguments) or `accepted`
-(`sidecar-accept`).
+(`sidecar-accept`). `:agents` has the roles of the agents whose text
+the decision was about.
+
+A buffer is attached to one agent per role. An agent has a name, by
+which its sidecar attaches, edits and detaches, and a role (`doc`
+when none is given), by which its text is marked in the buffer.
 
 The sidecar calls these functions, with data for arguments:
 
@@ -75,8 +82,9 @@ The sidecar calls these functions, with data for arguments:
 | `sidecar-buffers` | the notebooks open |
 | `sidecar-text FILE` | the buffer's text, `:tick`, `:modified`; nil if not open |
 | `sidecar-visit FILE [LINE]` | show it in the selected window |
-| `sidecar-attach FILE NAME`, `sidecar-detach FILE` | start and stop `text` events and edits |
-| `sidecar-apply-edit FILE EDIT` | apply one edit; returns `:line`, or signals with the reason |
+| `sidecar-attach FILE NAME [ROLE]` | start `text` events and the edits of the agent NAME; signals when another agent has ROLE there |
+| `sidecar-detach FILE [NAME]` | stop them for NAME, or for every agent of the buffer |
+| `sidecar-apply-edit FILE EDIT [NAME]` | apply one edit of NAME's, marked with its role; returns `:line`, or signals with the reason. NAME may be left out while the buffer has one agent |
 
 The sidecar adds events of its own for the console: `emacs` (`up`,
 `down`), `buffers`, `agent` and `edit`.
@@ -85,7 +93,7 @@ The sidecar adds events of its own for the console: `emacs` (`up`,
 
 ```
 FEED/                    the sidecar writes; mounted read-only at /feed
-  status.json            {feed, notebook, attached, epoch, heartbeat, seq}
+  status.json            {feed, role, notebook, attached, epoch, heartbeat, seq}
   events.jsonl           one event per line, in seq order
   events.prev.jsonl      the feed before this one
   outputs/<run>.json     {status, exit, ms, output, stderr, error, input, name, line, outline}
@@ -98,14 +106,22 @@ OUTBOX/                  the agent writes; mounted read-write at /outbox
   cursor.json            {epoch, seq}
 ```
 
-The feed holds the attached notebook's `run`, `save`, `revert`, `kill`
-and `gate` events as above, without code or output and with `file` as a
-file name, plus:
+Each agent of a notebook has a feed and an outbox of its own. The feed
+holds the attached notebook's `run`, `save`, `revert`, `kill` and `gate`
+events as above, without code or output and with `file` as a file name,
+plus:
 
 | `event` | When | Fields |
 |---|---|---|
 | `change` | the buffer's text changed; the notebook file is written first | `causes`, `headings`: the outline paths whose own text changed, `modified` |
 | `edit` | an edit from the outbox was answered | `id`, `op`, `ok`, `line`, `error` |
+
+In a feed, an agent is named as its reader sees it: `agent` is the
+feed's own agent, and `agent:ROLE` the notebook's agent in another
+role. So the `causes` of a `change` are any of `operator`, `run`,
+`agent` and `agent:ROLE`, and the `agents` of a `gate` event, whose
+text was decided about, any of `agent` and `agent:ROLE`. An `edit`
+event is only in the feed of the agent that asked for the edit.
 
 Every event has `seq`, from 1, and `epoch`, the time the feed was
 opened. An attach opens a new feed: the old `events.jsonl` becomes
@@ -121,9 +137,10 @@ opened. An attach opens a new feed: the old `events.jsonl` becomes
   goes on from seq 1. An ack in the new feed passes the old one.
 - `--wake` waits until 750 ms pass without an event (at most 3 s from
   the first), then prints the batch without what needs nothing: a run
-  that only started, a change with no `operator` among its causes, an
-  `edit`, an `approved` or `accepted` gate. When the batch's last event
-  is one of those, `! ack N` ends it.
+  that only started, a change with neither `operator` nor an
+  `agent:ROLE` among its causes, an `edit`, an `approved` or `accepted`
+  gate, a gate about another agent's text only. When the batch's last
+  event is one of those, `! ack N` ends it.
 - The sidecar rewrites `status.json` every 3 s. `follow` says when
   `heartbeat` has not changed for 15 s, by its own clock: the two clocks
   are never compared.
@@ -141,5 +158,6 @@ podless makes one undo step.
   between `old` and `new`.
 - `append` goes to the end of the subtree `under` names, or of the
   buffer, after one blank line.
-- What was written is marked. A block the edit touched is marked whole.
+- What was written is marked, with the role of the agent that wrote
+  it. A block the edit touched is marked whole.
 - Nothing is saved: saving stays yours.

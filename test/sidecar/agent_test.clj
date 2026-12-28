@@ -2,6 +2,7 @@
   "An attachment end to end, without a container: a batch Emacs, the
   manager, and the agent's commands run against the same directories."
   (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [sidecar.agent :as agent]
@@ -94,5 +95,94 @@
           (is (str/includes? (:out (box! dirs nil "follow" "--once")) "! detached"))))
       (finally
         (some-> @mgr agent/stop!)
+        (emacs/stop! link)
+        (fs/delete-tree dir)))))
+
+(deftest two-agents
+  (let [dir     (str (fs/canonicalize (fs/create-temp-dir {:prefix "sidecar-two"})))
+        file    (str (fs/path dir "review.org"))
+        _       (spit file "* Plan\nintro\n\n* Review\nnotes\n")
+        events  (atom [])
+        mgrs    (atom [])
+        ;; every sidecar hears every event of the Emacs it is attached to
+        link    (emacs/start! {:target :batch :setup setup
+                               :on-event (fn [e]
+                                           (swap! events conj e)
+                                           (doseq [m @mgrs] (agent/handle-event! m e)))})
+        manager (fn [root]
+                  (let [m (agent/start-polling!
+                           (agent/manager link (fn [e] (swap! events conj e)) {:root (str (fs/path dir root))}))]
+                    (swap! mgrs conj m)
+                    m))
+        dirs    (fn [a] {:feed (:feed a) :outbox (:outbox a)})
+        wake    (fn [a] (:out (box! (dirs a) nil "follow" "--wake" "--once")))
+        raw     (fn [a] (:out (box! (dirs a) nil "follow" "--once")))
+        status  (fn [a] (json/parse-string (:out (box! (dirs a) nil "status")) true))
+        ack!    (fn [a] (box! (dirs a) nil "ack" (str (:seq (status a)))))
+        exec!   (fn [marker]
+                  (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-min)) (search-forward %s) (org-babel-execute-src-block))"
+                                            (pr-str file) (pr-str marker))))]
+    (try
+      (let [one   (manager "one")
+            other (manager "other")
+            doc   (agent/attach! one file {:box? false})
+            code  (agent/attach! one file {:box? false :role "code"})]
+        (testing "each has its name, its role, and a feed and an outbox of its own"
+          (is (= ["review" "doc"] ((juxt :name :role) doc)))
+          (is (= ["review-code" "code"] ((juxt :name :role) code)))
+          (is (= 4 (count (distinct (mapcat (juxt :feed :outbox) [doc code])))))
+          (is (= "code" (:role (status code))))
+          (is (str/includes? (slurp (:out (box! (dirs code) nil "notebook"))) "intro")))
+        (testing "a role is taken once: in this sidecar, and by the agent of another"
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"This notebook has the doc agent review"
+                                (agent/attach! one file {:box? false})))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"An agent named review-code is attached already"
+                                (agent/attach! one file {:box? false :role "review" :name "review-code"})))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"has the code agent review-code"
+                                (agent/attach! other file {:box? false :role "code" :name "theirs"})))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"role is lower-case"
+                                (agent/attach! one file {:box? false :role "Code Review"}))))
+        (testing "what one agent writes is news to the other, and not to itself"
+          (let [r (box! (dirs code) "** Findings\nby the code agent\n" "append" "--under" "Review")]
+            (is (= 0 (:exit r)) (:out r)))
+          (is (wait #(re-find #"change agent:code .*\[Review / Findings\]" (wake doc))) (raw doc))
+          (is (wait #(re-find #"(?m)^\d+ change agent " (raw code))) (raw code))
+          (is (not (str/includes? (wake code) "change")))
+          (is (str/includes? (slurp (:out (box! (dirs doc) nil "notebook"))) "by the code agent")))
+        (testing "a run is in both feeds, and each agent has its own cursor"
+          (is (= 0 (:exit (box! (dirs doc) "#+name: hello\n#+begin_src sh :results output\necho hello-both\n#+end_src\n"
+                                "append" "--under" "Plan"))))
+          (exec! "echo hello-both")
+          (doseq [a [doc code]]
+            (let [seen   (wait #(re-find #"(?m)^\d+ run done \S+ ([0-9a-f]+) #hello \[Plan\]" (wake a)))]
+              (is seen (raw a))
+              (is (str/includes? (:out (box! (dirs a) nil "output" (second seen))) "hello-both"))))
+          (ack! doc)
+          (is (zero? (:behind (status doc))))
+          (is (pos? (:behind (status code))) "what the doc agent acked, the code agent has not"))
+        (testing "a block of the code agent's that the operator does not run is the code agent's to know"
+          (emacs/eval! link "(setq sidecar-confirm-function (lambda (&rest _) nil))")
+          (is (= 0 (:exit (box! (dirs code) "#+begin_src sh :results output\necho from-code\n#+end_src\n"
+                                "append" "--under" "Review / Findings"))))
+          (is (thrown? clojure.lang.ExceptionInfo (exec! "echo from-code")))
+          (is (wait #(re-find #"(?m)^\d+ gate declined review.org:\d+$" (wake code))) (raw code))
+          (is (wait #(re-find #"(?m)^\d+ gate declined review.org:\d+ agent:code$" (raw doc))) (raw doc))
+          (is (not (str/includes? (wake doc) "gate")))
+          (emacs/eval! link "(setq sidecar-confirm-function (lambda (&rest _) t))"))
+        (testing "an agent of another sidecar, in a third role"
+          (let [theirs (agent/attach! other file {:box? false :role "review" :name "theirs"})]
+            (is (= 0 (:exit (box! (dirs theirs) "by the agent of another sidecar\n" "append" "--under" "Plan"))))
+            (is (wait #(re-find #"change agent:review \[Plan\]" (wake doc))) (raw doc))
+            (is (wait #(re-find #"change agent:review \[Plan\]" (wake code))) (raw code))
+            (is (wait #(re-find #"(?m)^\d+ change agent \[Plan\]" (raw theirs))) (raw theirs))))
+        (testing "one detaches; the others go on"
+          (agent/detach! one "review-code")
+          (is (false? (:attached (status code))))
+          (is (str/includes? (:out (box! (dirs code) "late" "append")) "not attached"))
+          (let [r (box! (dirs doc) "still here\n" "append" "--under" "Plan")]
+            (is (= 0 (:exit r)) (:out r)))
+          (is (= ["review" "theirs"] (sort (map :name (mapcat agent/agents @mgrs)))))))
+      (finally
+        (run! agent/stop! @mgrs)
         (emacs/stop! link)
         (fs/delete-tree dir)))))

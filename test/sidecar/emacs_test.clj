@@ -2,6 +2,7 @@
   "The Emacs side, against an `emacs --batch -Q` of its own: real
   org-babel runs, and what the sidecar hears of them."
   (:require [babashka.fs :as fs]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [sidecar.emacs :as emacs]))
@@ -180,6 +181,122 @@
       (is (str/includes? (:error (edit! file {:op "append" :text "late"})) "not attached"))
       (run-block! file "echo after-revert")
       (is (= 3 (emacs/eval! *link* "sidecar-test-asked"))))))
+
+(defn- edit-as! [file name edit]
+  (try (emacs/call *link* 'sidecar-apply-edit file edit name)
+       (catch clojure.lang.ExceptionInfo e {:error (ex-message e)})))
+
+(defn- attach! [file & args]
+  (try (apply emacs/call *link* 'sidecar-attach file args)
+       (catch clojure.lang.ExceptionInfo e {:error (ex-message e)})))
+
+(defn- at
+  "Evaluate `form` in `file`'s buffer, after a search for `text`."
+  [file text form]
+  (el file (format "(goto-char (point-min)) (search-forward %s) %s" (pr-str text) form)))
+
+(defn- roles-at
+  "The roles of the agents whose marks are on `text`."
+  [file text]
+  (vec (at file text "(sidecar--roles (sidecar--agent-overlays (match-beginning 0) (match-end 0)))")))
+
+(defn- bar-at
+  "The face of the bar beside the line of `text`, or nil."
+  [file text]
+  (at file text (str "(let ((o (cl-find-if (lambda (o) (overlay-get o 'sidecar-bar))"
+                     "                     (overlays-in (line-beginning-position) (1+ (line-beginning-position))))))"
+                     "  (and o (symbol-name (get-text-property 0 'face (overlay-get o 'before-string)))))")))
+
+(defn- mode-line [file]
+  (el file "(substring-no-properties (or (sidecar--mode-line) \"\"))"))
+
+(defn- text-event? [file] #(and (= "text" (:event %)) (= file (:file %))))
+
+(deftest two-agents
+  (let [file (notebook! "two.org" "* Plan\nintro\n\n* Review\nnotes\n")]
+    (emacs/eval! *link* "(setq sidecar-test-what nil
+                               sidecar-confirm-function (lambda (_buffer _beg _end what) (setq sidecar-test-what what) nil))")
+    (testing "a second agent attaches in another role; a role that is taken is refused"
+      (is (:text (attach! file "d1")) "without a role, the doc agent")
+      (is (:text (attach! file "c1" "code")))
+      (is (str/includes? (:error (attach! file "d2")) "has the doc agent d1"))
+      (is (str/includes? (:error (attach! file "c2" "code")) "has the code agent c1"))
+      (is (str/includes? (:error (attach! file "d1" "code")) "has the code agent c1")
+          "an agent does not take the role of another")
+      (is (:text (attach! file "c1" "code")) "the same agent again takes its own place")
+      (is (= [{:name "d1" :role "doc"} {:name "c1" :role "code"}]
+             (:attached (first (filter #(= file (:file %)) (emacs/call *link* 'sidecar-buffers))))))
+      (is (= " doc:d1 code:c1" (mode-line file))))
+    (testing "an edit says whose it is"
+      (is (str/includes? (:error (edit! file {:op "append" :text "whose"})) "several agents"))
+      (is (str/includes? (:error (edit-as! file "nobody" {:op "append" :text "whose"})) "not attached")))
+    (testing "each agent's text is marked as its own, and the text says who wrote it"
+      (let [n (count @*events*)]
+        (is (:line (edit-as! file "d1" {:op "append" :under ["Plan"] :text "by the doc agent"})))
+        (is (= {:causes ["agent"] :agents ["doc"]}
+               (select-keys (wait-for n (text-event? file)) [:causes :agents]))))
+      (is (= " doc:d1! code:c1" (mode-line file)) "the agent whose text is not accepted")
+      (let [n (count @*events*)]
+        (is (:line (edit-as! file "c1" {:op "append" :under ["Review"]
+                                        :text "#+begin_src sh :results output\necho reviewed --dry-run\n#+end_src"})))
+        (is (= {:causes ["agent"] :agents ["code"]}
+               (select-keys (wait-for n (text-event? file)) [:causes :agents]))))
+      (is (= ["doc"] (roles-at file "by the doc agent")))
+      (is (= ["code"] (roles-at file "echo reviewed")))
+      (is (empty? (roles-at file "intro")))
+      (is (= "sidecar-agent" (bar-at file "by the doc agent")))
+      (is (= "sidecar-agent-code" (bar-at file "echo reviewed")))
+      (is (nil? (bar-at file "* Review")) "the operator's own line has none")
+      (is (= " doc:d1! code:c1!" (mode-line file))))
+    (testing "the gate says whose block it is, to the operator and in its event"
+      (let [n (count @*events*)]
+        (is (thrown? clojure.lang.ExceptionInfo (run-block! file "echo reviewed")))
+        (is (= {:decision "declined" :agents ["code"]}
+               (select-keys (wait-for n #(= "gate" (:event %))) [:decision :agents])))
+        (is (str/starts-with? (emacs/eval! *link* "sidecar-test-what") "The code agent wrote or changed this block"))))
+    (testing "one agent changes the other's block: the block is of both, the bar of the last"
+      (is (:line (edit-as! file "d1" {:op "replace" :old "echo reviewed --dry-run" :new "echo reviewed"})))
+      (is (= ["code" "doc"] (roles-at file "echo reviewed")))
+      (is (= "sidecar-agent" (bar-at file "echo reviewed")))
+      (is (= "sidecar-agent" (bar-at file "#+end_src")) "a deletion leaves no text: the block is marked whole")
+      (let [n (count @*events*)]
+        (is (thrown? clojure.lang.ExceptionInfo (run-block! file "echo reviewed")))
+        (is (= ["code" "doc"] (:agents (wait-for n #(= "gate" (:event %))))))
+        (is (str/starts-with? (emacs/eval! *link* "sidecar-test-what") "The code and doc agents wrote"))))
+    (testing "the marks keep their agents across a revert"
+      (el file "(save-buffer) (revert-buffer t t)")
+      (is (= ["doc"] (roles-at file "by the doc agent")))
+      (is (= ["code" "doc"] (roles-at file "echo reviewed")))
+      (is (= "sidecar-agent" (bar-at file "echo reviewed"))))
+    (testing "accepting says whose text it was"
+      (let [n (count @*events*)]
+        (at file "by the doc agent" "(sidecar-accept (match-beginning 0) (match-end 0))")
+        (is (= {:decision "accepted" :agents ["doc"]}
+               (select-keys (wait-for n #(= "gate" (:event %))) [:decision :agents])))
+        (is (empty? (roles-at file "by the doc agent")))))
+    (testing "one agent detaches; the other stays, and its text stays marked"
+      (emacs/call *link* 'sidecar-detach file "c1")
+      (is (str/includes? (:error (edit-as! file "c1" {:op "append" :text "late"})) "not attached"))
+      (is (= ["code" "doc"] (roles-at file "echo reviewed")))
+      (is (:line (edit! file {:op "append" :under ["Plan"] :text "the one agent left"}))
+          "the one agent left need not be named")
+      (is (= ["doc"] (roles-at file "the one agent left")))
+      (is (:text (attach! file "c2" "code")) "the role is free again")
+      (emacs/call *link* 'sidecar-detach file)
+      (is (str/includes? (:error (edit-as! file "d1" {:op "append" :text "late"})) "not attached"))
+      (is (= " agent text!" (mode-line file)) "text nobody attached wrote"))))
+
+(deftest attachment-from-before-roles
+  (testing "a buffer attached by a sidecar.el that knew one agent keeps it, as the doc agent"
+    (let [file (notebook! "before.org" "* Old\ntext\n")]
+      (el file "(puthash (current-buffer) (list :name \"old\" :causes nil :timer nil) sidecar--attached)"
+          "(add-hook 'after-change-functions #'sidecar--after-change)")
+      (emacs/call *link* 'load (str (io/file (io/resource "sidecar/sidecar.el"))))
+      (is (= [{:name "old" :role "doc"}]
+             (:attached (first (filter #(= file (:file %)) (emacs/call *link* 'sidecar-buffers))))))
+      (is (:line (edit! file {:op "append" :text "still writes"})))
+      (is (= ["doc"] (roles-at file "still writes")))
+      (emacs/call *link* 'sidecar-detach file))))
 
 (defn- kill-session! [name]
   (emacs/eval! *link* (format "(let ((kill-buffer-query-functions nil)) (when (get-buffer %s) (kill-buffer %s)))"

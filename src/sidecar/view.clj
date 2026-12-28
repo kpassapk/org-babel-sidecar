@@ -200,7 +200,7 @@
   (let [buf    (get-in model [:buffers (:file e)])
         here?  (= (:file e) (get-in model [:focus :file]))
         st     (get stats (:file e))
-        agent  (model/agent-on model (:file e))
+        agents (model/agents-on model (:file e))
         shown? (= (:file e) (:file notebook))]
     {:left  [[(if here? :ok :dim) (cond here? "◉" buf "●" :else " ")]
              [:warn (if (:modified buf) "*" " ")]
@@ -210,7 +210,10 @@
      :right (concat
              (when (pos? (:running st 0)) [[:warn (str "▶" (:running st) " ")]])
              (when (pos? (:errors st 0)) [[:err (str "✗" (:errors st) " ")]])
-             (when agent [[(if (= "up" (:status agent)) :ok :err) (str "@" (:name agent) " ")]])
+             ;; one agent by its name; more, one per role, by their number
+             (when (seq agents)
+               [[(if (every? #(= "up" (:status %)) agents) :ok :err)
+                 (str "@" (if (next agents) (count agents) (:name (first agents))) " ")]])
              (when (pos? (:blocks e 0)) [[:dim (str (:blocks e) "▸")]]))}))
 
 (defn- todo-tone [todo]
@@ -267,6 +270,7 @@
 (defn- agent-row [_ a]
   {:left  [[(if (= "up" (:status a)) :ok :err) (if (= "up" (:status a)) "● " "○ ")]
            [:head (:name a)]
+           (if (:role a) [:info (str " " (:role a))] "")
            [:dim (str "  " (file-name (:file a)))]]
    :right [(if (= "up" (:status a))
              [(if (pos? (:behind a 0)) :warn :dim) (str "behind " (:behind a 0) "  ")]
@@ -366,6 +370,9 @@
   (cond
     (:confirm ui)    (line width [[:warn (str " " (get-in ui [:confirm :question]) " (y/n)")]])
     (:filtering? ui) (line width [" / " (:filter ui) [:sel " "] [:dim "   ⏎ keep  esc clear"]])
+    (:role ui)       (line width [" Another agent, in the role " (get-in ui [:role :text]) [:sel " "]
+                                  [:dim (str "   ⏎ attach  esc cancel  · taken: "
+                                             (str/join ", " (get-in ui [:role :taken])))]])
     (:message ui)    (line width [[:warn (str " " (:message ui))]])
     :else            (line width [[:dim (str " " (pane-keys (:pane ui)))]]
                            [[:dim "tab pane  ? help  q quit "]] false)))
@@ -442,6 +449,7 @@
     {:title (str "agent " name)
      :lines (concat
              [(field "status" (paint (if (= "up" (:status a)) :ok :err) (:status a)))
+              (field "role" (or (:role a) "—"))
               (path-field "notebook" (:file a) width)
               (field "sandbox" (or (:box a) "none: the directories below are for whatever mounts them"))
               (field "events" (str (:seq a 0) " written, " (:behind a 0) " the agent has not acked"))
@@ -465,7 +473,8 @@
    " e                     show it in Emacs"
    " /                     filter the index"
    " f                     the notebook pane follows where you are in Emacs"
-   " a                     attach a sandboxed agent to the notebook's buffer"
+   " a                     attach a sandboxed agent to the notebook's buffer;"
+   "                       again, another one in a role you name: one per role"
    " s                     agents: open the agent's terminal (in tmux), or say how"
    " d                     agents: detach"
    " r                     read the index and the notebook again"
@@ -476,8 +485,9 @@
    ""
    " An attached agent reads the buffer's text and each run's output, and"
    " asks for edits; Emacs applies them, one undo each, with a bar beside"
-   " what it wrote.  A block it wrote or changed asks before it runs."
-   " M-x sidecar-accept takes the bar away without running."])
+   " what it wrote, in the color of its role.  A block it wrote or changed"
+   " asks before it runs.  M-x sidecar-accept takes the bar away without"
+   " running."])
 
 (defn detail
   "{:title :lines} of the detail the ui has open."
