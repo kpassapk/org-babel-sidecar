@@ -27,8 +27,8 @@ operator sees every command before it runs.
 1. `sidecar status`: is the notebook attached, and how far behind are you.
 2. Read the notebook: `cat "$(sidecar notebook)"`. This is the buffer's
    text as it is now, the operator's unsaved edits included. It is
-   read-only: you change the notebook only with `sidecar append` and
-   `sidecar replace`.
+   read-only: you change the notebook only with `sidecar append`,
+   `sidecar replace` and `sidecar result`.
 3. Start **one** Monitor on `sidecar follow --wake` and keep it running.
    Each line it prints is something to act on.
 4. When a line arrives, handle it, then `sidecar ack SEQ` with the seq of
@@ -104,6 +104,20 @@ sidecar replace --old-file /work/old.txt --new-file /work/new.txt
 Write longer text to a file in `/work` first and pass the file: it avoids
 quoting mistakes.
 
+Write the result of a heading that has a `:CUSTOM_ID:` and an `:AGENT:`
+drawer, right after that drawer:
+
+```
+sidecar result --id review < /work/result.org
+```
+
+The text is any Org text, usually a `* Result` heading and what is under
+it; put no drawer around it. Its headings are moved below the heading it
+is for. Your next result there replaces this one, unless the operator has
+accepted or changed it: then it goes above.
+
+When `sidecar status` has `"write":"result"`, this is your one write: `append` and `replace` are refused.
+
 Each prints `applied at line N` and exits 0, or `refused: WHY` and exits 1.
 A refusal means nothing was changed:
 
@@ -137,5 +151,6 @@ reason.
 ## When you are done with a step
 
 Write the result where the notebook keeps results (often a `** Result`
-heading under the task), in a few plain sentences: what you found, what
+heading under the task; with `sidecar result` when the task came in an
+`:AGENT:` drawer), in a few plain sentences: what you found, what
 you ran, what is left. Then ack, and wait on the Monitor.

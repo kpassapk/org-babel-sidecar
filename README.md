@@ -169,8 +169,8 @@ one write. `append` and `replace` are refused, and
 sidecar result --id review < result.txt
 ```
 
-puts the text in a `:RESULT:` drawer right after the `:AGENT:` drawer of
-the heading whose `CUSTOM_ID` is `review`:
+puts the text right after the `:AGENT:` drawer of the heading whose
+`CUSTOM_ID` is `review`:
 
 ```org
 * Review
@@ -181,19 +181,22 @@ the heading whose `CUSTOM_ID` is `review`:
 :AGENT:
 Review the code
 :END:
-:RESULT:
+** Result
 Two problems, both in the parser.
-:END:
 ```
 
 - With several `:AGENT:` drawers in the heading, the last one is taken.
   A subheading's drawers are not the heading's.
-- The next result replaces the one after that drawer, whatever was
-  edited in it. Your text around it stays.
-- A result may not reach past its drawer: no line that starts a heading,
-  no `:END:`, and no keyword that sets something for the whole file
-  (`#+PROPERTY:`, `#+TARGET:`, `#+TODO:` and the like). So it holds
-  source blocks and tables, but no drawers.
+- The result is any text, with nothing added around it. It is marked as
+  the agent's, like its other edits, until you accept it
+  (`M-x sidecar-accept`).
+- The next result replaces the one after that drawer while it is as the
+  agent wrote it. Once you accept or change any of it, or the buffer is
+  reverted, it stays, and the next result goes above it.
+- Headings in a result go below the heading it is for: `* Result` for a
+  `** Review` is written as `*** Result`.
+- Emacs refuses in a result what it refuses in any edit (see below), and
+  nothing more.
 - The limit is on the attachment, not on one heading: the agent can
   write the result of any heading that has a `CUSTOM_ID` and an
   `:AGENT:` drawer.

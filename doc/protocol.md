@@ -159,11 +159,11 @@ podless makes one undo step.
   between `old` and `new`.
 - `append` goes to the end of the subtree `under` names, or of the
   buffer, after one blank line.
-- `result` writes a `:RESULT:` drawer after the last `:AGENT:` drawer
-  in the own text of the heading whose `CUSTOM_ID` is `id`, or replaces
-  the first `:RESULT:` drawer between that and the next heading. It is
-  refused, as unsafe, when `text` has a line that starts a heading, is
-  `:END:`, or is a keyword for the whole file.
+- `result` writes `text` right after the last `:AGENT:` drawer in the
+  own text of the heading whose `CUSTOM_ID` is `id`. It replaces the
+  result the same role wrote there, unless any of that was accepted or
+  changed since, or the buffer reverted. If `text` has headings that are
+  not below that heading, all its headings are moved down until they are.
 - An attachment made for results only has `write: "result"` in
   status.json, and every other `op` of it is refused.
 - What was written is marked, with the role of the agent that wrote

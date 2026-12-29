@@ -12,7 +12,7 @@
 ;;
 ;; A buffer has one agent per role at most: a second agent attaches in
 ;; another role, with its own name.  An agent may be attached to write
-;; results only: the :RESULT: drawer after an :AGENT: drawer.
+;; results only: the text after a heading's :AGENT: drawer.
 ;;
 ;; The hooks and advice that report are removed when the last sidecar
 ;; disconnects.  The gate stays for as long as this file is loaded: text
@@ -322,9 +322,11 @@ lines around a long one are Org's, not the block's output."
                             (sidecar--role-face (sidecar--role newest))))))
           (forward-line 1))))))
 
-(defun sidecar--on-agent-change (_overlay after beg end &optional _len)
-  "A modification hook of the agent overlays: the lines may have changed."
+(defun sidecar--on-agent-change (overlay after beg end &optional _len)
+  "A modification hook of the agent overlays: the lines may have changed.
+A result that is changed is not replaced by the next one."
   (when after
+    (overlay-put overlay 'sidecar-result nil)
     (sidecar--bars beg end)))
 
 (defun sidecar--overlay (beg end &optional role mark)
@@ -381,6 +383,8 @@ The marks are of the agent that is writing."
   "Accept BEG..END: no agent overlay covers it afterwards.
 An overlay that reaches past it keeps what is outside."
   (dolist (o (sidecar--agent-overlays beg end))
+    ;; a result accepted in part is kept whole: see `sidecar--result'
+    (overlay-put o 'sidecar-result nil)
     (let ((ob (overlay-start o))
           (oe (overlay-end o)))
       (cond ((and (>= ob beg) (<= oe end)) (delete-overlay o))
@@ -1249,17 +1253,10 @@ read it again"))
       (+ at (length gap)))))
 
 ;; A result is the one write of an agent that is attached to write results
-;; only.  It must not reach past its heading: a line that would start a
-;; heading or close the drawer is refused, and so is a keyword that sets
-;; something for the whole file.
-
-(defconst sidecar--result-escapes
-  (concat "^\\(?:\\*+\\(?: \\|$\\)"
-          "\\|[ \t]*:end:[ \t]*$"
-          "\\|[ \t]*#\\+\\(?:archive\\|category\\|constants\\|filetags\\|link"
-          "\\|macro\\|options\\|priorities\\|property\\|seq_todo\\|startup"
-          "\\|tags\\|target\\|todo\\|typ_todo\\):\\)")
-  "A line a result may not have.")
+;; only.  It is plain text after the heading's :AGENT: drawer, with no markup
+;; of its own: the overlay that marks it carries `sidecar-result', the
+;; heading's CUSTOM_ID, until the text is accepted or changed.  Until then the
+;; next result replaces it; afterwards it is the operator's, and stays.
 
 (defun sidecar--heading-by-id (id)
   "The position of the one heading whose CUSTOM_ID is ID."
@@ -1281,51 +1278,82 @@ read it again"))
       (1 (car found))
       (n (error "%d headings have the CUSTOM_ID %s" n id)))))
 
-(defun sidecar--drawers (name beg end)
-  "The drawers called NAME in BEG..END, in order, as (BEG . END).
-BEG is the start of the first line, END that of the line after :END:."
+(defun sidecar--agent-drawer-end (beg end)
+  "The end of the last :AGENT: drawer in BEG..END, or nil.
+That is the start of the line after its :END:."
   (let ((case-fold-search t)
         found)
     (save-excursion
       (goto-char beg)
-      (while (re-search-forward (format "^[ \t]*:%s:[ \t]*$" name) end t)
+      (while (re-search-forward "^[ \t]*:AGENT:[ \t]*$" end t)
         (save-excursion
           (beginning-of-line)
           (let ((el (org-element-at-point)))
-            ;; not one quoted in a block
+            ;; not one quoted in a block, nor one that a result holds
             (when (and (eq (org-element-type el) 'drawer)
-                       (string-equal-ignore-case
-                        (org-element-property :drawer-name el) name))
+                       (not (get-char-property (point) 'sidecar-result)))
               (goto-char (org-element-property :end el))
               (skip-chars-backward " \t\n")
               (forward-line 1)
-              (push (cons (org-element-property :begin el) (point)) found))))))
-    (nreverse found)))
+              (setq found (point)))))))
+    found))
+
+(defun sidecar--below (level text)
+  "TEXT with its headings moved down, if need be, to be below LEVEL.
+They keep their levels relative to each other."
+  (let ((top nil))
+    (with-temp-buffer
+      (insert text)
+      (goto-char (point-min))
+      (while (re-search-forward "^\\(\\*+\\) " nil t)
+        (let ((n (length (match-string 1))))
+          (setq top (if top (min top n) n))))
+      (when (and top (<= top level))
+        (goto-char (point-min))
+        (while (re-search-forward "^\\*+ " nil t)
+          (goto-char (match-beginning 0))
+          (insert (make-string (- (1+ level) top) ?*))
+          (forward-line 1)))
+      (buffer-string))))
 
 (defun sidecar--result (id text)
   "Write TEXT as the result of the heading whose CUSTOM_ID is ID.
-It goes in a :RESULT: drawer right after the heading's last :AGENT:
-drawer; a result that is there already, after that drawer, is replaced."
+It goes right after the heading's last :AGENT: drawer.  A result this
+agent wrote after that drawer is replaced, if it was neither accepted nor
+changed since.  Headings in TEXT go below the heading."
   (unless (and (stringp id) (stringp text))
     (error "a result has an id and a text"))
-  (when (let ((case-fold-search t))
-          (string-match sidecar--result-escapes text))
-    (let ((line (car (split-string (substring text (match-beginning 0)) "\n"))))
-      (error "refused: `%s' in a result: it would reach past the result" line)))
   (let* ((head (sidecar--heading-by-id id))
+         (level (save-excursion (goto-char head) (org-current-level)))
          ;; the heading's own text, without its subheadings
          (stop (save-excursion (goto-char head) (outline-next-heading) (point)))
-         (agent (or (car (last (sidecar--drawers "AGENT" head stop)))
-                    (error "the heading %s has no :AGENT: drawer" id)))
-         (old (car (sidecar--drawers "RESULT" (cdr agent) stop)))
-         (beg (if old (car old) (cdr agent)))
-         (end (if old (cdr old) (cdr agent))))
-    (sidecar--write
-     beg end
-     (concat
-      ;; the :END: of the :AGENT: drawer may be the last line, unterminated
-      (if (eq (char-before beg) ?\n) "" "\n")
-      ":RESULT:\n" text (if (string-suffix-p "\n" text) "" "\n") ":END:\n"))))
+         (drawer (or (sidecar--agent-drawer-end head stop)
+                     (error "the heading %s has no :AGENT: drawer" id)))
+         (old (cl-find-if
+               (lambda (o)
+                 (and (equal (overlay-get o 'sidecar-result) id)
+                      (equal (sidecar--role o) sidecar--writer)
+                      ;; it may start with the newline the drawer lacked
+                      (<= (1- drawer) (overlay-start o) stop)))
+               (overlays-in head (point-max))))
+         (beg (if old (overlay-start old) drawer))
+         (end (if old (overlay-end old) drawer))
+         (new (concat
+               ;; the drawer's :END: may be the last line, unterminated
+               (if (eq (char-before beg) ?\n) "" "\n")
+               (sidecar--below level (string-trim-right text "[ \t\n]+"))
+               "\n"
+               ;; apart from the text after it
+               (if (or (= end (point-max))
+                       (save-excursion (goto-char end) (looking-at-p "[ \t]*$\\|\\*+ ")))
+                   "" "\n"))))
+    (sidecar--write beg end new)
+    (dolist (o (sidecar--agent-overlays beg (+ beg (length new))))
+      (when (and (= (overlay-start o) beg)
+                 (= (overlay-end o) (+ beg (length new))))
+        (overlay-put o 'sidecar-result id)))
+    ;; where the text itself starts
+    (if (eq (aref new 0) ?\n) (1+ beg) beg)))
 
 (defun sidecar-apply-edit (file edit &optional name)
   "Apply EDIT, a map from the agent NAME, to the attached buffer visiting FILE.

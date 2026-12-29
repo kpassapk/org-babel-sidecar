@@ -206,7 +206,11 @@
       (let [att    (agent/attach! @mgr file {:box? false :role "code" :result-only true})
             dirs   {:feed (:feed att) :outbox (:outbox att)}
             text   #(:text (emacs/call link 'sidecar-text file))
-            result (fn [id body] (box! dirs body "result" "--id" id))]
+            result (fn [id body] (box! dirs body "result" "--id" id))
+            after-drawer #(str/replace start "First pass\n:END:\n" (str "First pass\n:END:\n" %))
+            in-buffer (fn [code]
+                        (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-min)) %s)"
+                                                  (pr-str file) code)))]
         (testing "the feed says what the agent may write"
           (is (= "result" (:write (json/parse-string (:out (box! dirs nil "status")) true)))))
         (testing "append and replace are refused, and change nothing"
@@ -216,30 +220,40 @@
             (is (= 1 (:exit r)))
             (is (str/includes? (:out r) "writes results only")))
           (is (= start (text))))
-        (testing "a result goes right after the heading's own drawer"
+        (testing "a result goes right after the heading's own drawer, as it is"
           (let [r (result "review" "Two problems.\n")]
             (is (= 0 (:exit r)) (:out r)))
-          (is (= (str/replace start "First pass\n:END:\n"
-                              "First pass\n:END:\n:RESULT:\nTwo problems.\n:END:\n")
-                 (text))))
+          (is (= (after-drawer "Two problems.\n") (text))))
         (testing "the next one replaces it, and keeps the operator's text around it"
-          (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-min)) (search-forward \":RESULT:\") (forward-line -1) (end-of-line) (insert \"\\nmine\"))"
-                                    (pr-str file)))
+          (in-buffer "(search-forward \"Two problems\") (beginning-of-line) (insert \"mine\\n\")")
           (is (= 0 (:exit (result "review" "#+begin_src sh\necho ok\n#+end_src"))))
-          (is (= (str/replace start "First pass\n:END:\n"
-                              "First pass\n:END:\nmine\n:RESULT:\n#+begin_src sh\necho ok\n#+end_src\n:END:\n")
-                 (text))))
+          (is (= (after-drawer "mine\n#+begin_src sh\necho ok\n#+end_src\n") (text))))
+        (testing "its headings go below the heading, and are replaced with it"
+          (is (= 0 (:exit (result "review" "* Result\nFine.\n** Detail\n:AGENT:\nmine\n:END:\n"))))
+          (is (= (after-drawer "mine\n*** Result\nFine.\n**** Detail\n:AGENT:\nmine\n:END:\n") (text)))
+          (is (= 0 (:exit (result "review" "**** Result\nDeep enough.\n"))))
+          (is (= (after-drawer "mine\n**** Result\nDeep enough.\n") (text))))
+        (testing "a drawer in a result is not the heading's"
+          (is (= 0 (:exit (result "review" ":AGENT:\nquoted\n:END:\n"))))
+          (is (= 0 (:exit (result "review" "Checked.\n"))))
+          (is (= (after-drawer "mine\nChecked.\n") (text))))
+        (testing "one the operator changed stays, and the next goes right after the drawer"
+          (in-buffer "(search-forward \"Checked\") (insert \" twice\")")
+          (is (= 0 (:exit (result "review" "Again.\n"))))
+          (is (= (after-drawer "Again.\n\nmine\nChecked twice.\n") (text))))
+        (testing "one the operator accepted stays, also when only in part"
+          (in-buffer "(search-forward \"Again\") (sidecar-accept (- (point) 2) (point))")
+          (is (= 0 (:exit (result "review" "Third.\n"))))
+          (is (= (after-drawer "Third.\n\nAgain.\n\nmine\nChecked twice.\n") (text))))
         (testing "a drawer on the last line, with no newline after it"
-          (is (= 0 (:exit (result "code" "Done."))))
-          (is (str/ends-with? (text) "Write it\n:END:\n:RESULT:\nDone.\n:END:\n")))
-        (testing "a result cannot reach past its drawer"
-          (let [before (text)]
-            (doseq [bad ["ok\n* New heading" "ok\n:END:\nafter" "  :end:  "
-                         "#+PROPERTY: header-args :dir /tmp" "#+TARGET: x /ssh:web:"
-                         "#+begin_src sh :var x=(shell-command \"id\")\n#+end_src"]]
-              (let [r (result "review" bad)]
-                (is (= 1 (:exit r)) bad)
-                (is (str/starts-with? (:out r) "refused:") (:out r))))
+          (doseq [body ["Done." "Done again."]]
+            (is (= 0 (:exit (result "code" body))))
+            (is (str/ends-with? (text) (str "Write it\n:END:\n" body "\n")))))
+        (testing "what no edit may write, a result may not either"
+          (let [before (text)
+                r      (result "review" "#+begin_src sh :var x=(shell-command \"id\")\n#+end_src")]
+            (is (= 1 (:exit r)))
+            (is (str/starts-with? (:out r) "refused:") (:out r))
             (is (= before (text)))))
         (testing "a heading that is not there, or has no drawer, gets nothing"
           (is (str/includes? (:out (result "nope" "x")) "no heading has the CUSTOM_ID nope"))
