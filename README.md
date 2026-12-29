@@ -202,6 +202,8 @@ Two problems, both in the parser.
   `:AGENT:` drawer.
 
 `sidecar result` works for an agent without the limit too.
+How a heading is named, and who gives it its `CUSTOM_ID`, is in
+[doc/protocol.md](doc/protocol.md#headings-and-results).
 
 ### What the agent can and cannot do
 

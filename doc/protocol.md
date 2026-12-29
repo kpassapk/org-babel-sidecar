@@ -169,3 +169,25 @@ podless makes one undo step.
 - What was written is marked, with the role of the agent that wrote
   it. A block the edit touched is marked whole.
 - Nothing is saved: saving stays yours.
+
+### Headings and results
+
+`result` names its heading; sidecar does not work out which one is
+meant. The convention between whoever launches the agent, the operator
+and the agent is:
+
+- The heading has a `CUSTOM_ID` that no other heading in the file has.
+- The request to the agent is an `:AGENT:` drawer in the heading's own
+  text, not in a subheading's.
+- The launcher of the agent sees to the `CUSTOM_ID` and tells the agent
+  the request. Sidecar does neither, and never runs a drawer. forge, for
+  one, adds a missing `CUSTOM_ID` from the heading's title when the
+  drawer is run.
+- The agent passes that ID: `sidecar result --id CUSTOM_ID`. An agent
+  that was not told it reads it from the heading's properties.
+- To ask a follow-up, the operator writes another drawer in the same
+  heading. A drawer below a heading that a result brought in belongs to
+  that subheading, so write it above the result.
+
+Nothing ties an attachment to one heading: an agent can write the result
+of any heading that has a `CUSTOM_ID` and an `:AGENT:` drawer.
