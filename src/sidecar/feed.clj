@@ -4,7 +4,7 @@
   babashka ships.
 
       FEED/                    the sidecar writes, the sandbox reads (ro)
-        status.json            {feed, role, notebook, attached, epoch, heartbeat, seq}
+        status.json            {feed, role, write, notebook, attached, epoch, heartbeat, seq}
         events.jsonl           one event per line, in seq order
         events.prev.jsonl      the feed before this one
         outputs/<run>.json     one run: status, output, stderr, input
@@ -87,17 +87,19 @@
 
 (defn- status
   "What status.json says of `feed`'s state, with `heartbeat`."
-  [{:keys [name role notebook epoch seq attached]} heartbeat]
+  [{:keys [name role write notebook epoch seq attached]} heartbeat]
   (cond-> {:feed name :notebook notebook :attached attached :epoch epoch
            :heartbeat heartbeat :seq seq}
-    role (assoc :role role)))
+    role (assoc :role role)
+    write (assoc :write write)))
 
 (defn open!
   "Start a feed in `dir` for the agent `name` on `notebook`, a file name;
-  `role` is the agent's role on it.  The feed that was there becomes
+  `role` is the agent's role on it, and `write` \"result\" when that is its
+  one edit.  The feed that was there becomes
   events.prev.jsonl; its outputs, replies and notebook go.  Returns the
   feed, an atom."
-  [dir {:keys [name role notebook]}]
+  [dir {:keys [name role write notebook]}]
   (let [dir   (fs/path dir)
         epoch (now)]
     (fs/create-dirs dir)
@@ -107,7 +109,7 @@
       (fs/delete-tree (fs/path dir sub))
       (fs/create-dirs (fs/path dir sub)))
     (spit (str (fs/path dir events-file)) "")
-    (let [feed (atom {:dir (str dir) :name name :role role :notebook notebook
+    (let [feed (atom {:dir (str dir) :name name :role role :write write :notebook notebook
                       :epoch epoch :seq 0 :attached true})]
       (put-json! (fs/path dir status-file) (status @feed epoch))
       feed)))

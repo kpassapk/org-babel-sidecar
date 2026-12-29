@@ -9,12 +9,12 @@
            :task (exec 'sidecar.main/console)}
   events  {:doc "[--server S] [--json] [--count N]: a line per event from Emacs, until stopped"
            :task (exec 'sidecar.main/events)}
-  attach  {:doc "FILE [--name N] [--role R] [--no-box] [--root D] [--server S]: attach an agent to FILE's buffer, without the console"
+  attach  {:doc "FILE [--name N] [--role R] [--result-only] [--no-box] [--root D] [--server S]: attach an agent to FILE's buffer, without the console"
            :task (apply sidecar.main/attach *command-line-args*)
            :requires ([sidecar.main])}
   image   {:doc "Build the sandbox image (podman, or SIDECAR_ENGINE)"
            :task (exec 'sidecar.main/image)}
-  box     {:doc "The agent's commands, as in the sandbox: status, follow, ack, output, notebook, append, replace"
+  box     {:doc "The agent's commands, as in the sandbox: status, follow, ack, output, notebook, append, replace, result"
            :task (apply sidecar.box/-main *command-line-args*)
            :requires ([sidecar.box])}
 

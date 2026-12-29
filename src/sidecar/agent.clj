@@ -126,8 +126,8 @@
     "emacs"
     (when (= "up" (:status e))
       ;; a new Emacs, or the same one back: the buffers are not attached there
-      (doseq [{:keys [name role file]} (agents mgr)]
-        (try (emacs/call (:link mgr) 'sidecar-attach file name role)
+      (doseq [{:keys [name role file result-only]} (agents mgr)]
+        (try (emacs/call (:link mgr) 'sidecar-attach file name role result-only)
              (catch Exception ex
                (update-att! mgr name assoc :status "error" :error (ex-message ex))
                (tell! mgr name)))))
@@ -173,14 +173,19 @@
 
 (defn- apply-edit!
   "Have Emacs apply one edit from the outbox; answer it, and say so."
-  [mgr {:keys [name file feed]} {:keys [id edit error]}]
+  [mgr {:keys [name file feed result-only]} {:keys [id edit error]}]
   (let [result (cond
                  error {:ok false :error error}
-                 (not (#{"append" "replace"} (:op edit))) {:ok false :error "the edit's op is append or replace"}
+                 (not (#{"append" "replace" "result"} (:op edit)))
+                 {:ok false :error "the edit's op is append, replace or result"}
+                 ;; Emacs refuses this too; asked here as well, for an older
+                 ;; sidecar.el that another sidecar loaded over ours
+                 (and result-only (not= "result" (:op edit)))
+                 {:ok false :error "this agent writes results only: sidecar result --id CUSTOM_ID"}
                  :else
                  (try
                    (let [r (emacs/call (:link mgr) 'sidecar-apply-edit file
-                                       (select-keys edit [:op :old :new :text :under])
+                                       (select-keys edit [:op :old :new :text :under :id])
                                        name)]
                      {:ok true :line (:line r)})
                    (catch Exception ex
@@ -240,8 +245,8 @@
   `opts`: :role (default `default-role`; a notebook has one agent per
   role), :name (default: from the file's name and the role), :box?
   (default true; false leaves the feed and outbox for whatever mounts
-  them)."
-  [mgr file & [{:keys [name role box?] :or {box? true}}]]
+  them), :result-only (the agent's one edit is `result`)."
+  [mgr file & [{:keys [name role box? result-only] :or {box? true}}]]
   (let [file (str (fs/canonicalize file))
         role (or role default-role)
         _    (when-not (re-matches #"[a-z0-9][a-z0-9-]{0,19}" role)
@@ -258,8 +263,10 @@
           _      (do (fs/delete-tree (fs/path outbox "edits"))
                      (fs/create-dirs (fs/path outbox "edits")))
           ;; Emacs refuses a role another sidecar's agent has on the buffer
-          state  (emacs/call (:link mgr) 'sidecar-attach file name role)
+          result-only (boolean result-only)
+          state  (emacs/call (:link mgr) 'sidecar-attach file name role result-only)
           feed   (feed/open! (fs/path dir "feed") {:name name :role role
+                                                   :write (when result-only "result")
                                                    :notebook (str (fs/file-name file))})
           _      (feed/put-notebook! feed (:text state))
           box    (when box?
@@ -268,7 +275,7 @@
                           (feed/close! feed)
                           (try (emacs/call (:link mgr) 'sidecar-detach file name) (catch Exception _))
                           (throw ex))))
-          att    {:name name :role role :file file :feed feed :outbox outbox :box box
+          att    {:name name :role role :result-only result-only :file file :feed feed :outbox outbox :box box
                   :text (:text state) :bodies {} :status "up"
                   :behind 0 :applied 0 :refused 0}]
       (swap! (:agents mgr) assoc name att)
