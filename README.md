@@ -171,7 +171,7 @@ sidecar result --id review < result.txt
 ```
 
 puts the text right after the `:AGENT:` drawer of the heading whose
-`CUSTOM_ID` is `review`:
+`CUSTOM_ID` is `review`, or after an `:OPERATOR:` drawer of yours there:
 
 ```org
 * Review
@@ -186,8 +186,11 @@ Review the code
 Two problems, both in the parser.
 ```
 
-- With several `:AGENT:` drawers in the heading, the last one is taken.
-  A subheading's drawers are not the heading's.
+- With several drawers in the heading, the last one is taken. A
+  subheading's drawers are not the heading's.
+- An `:OPERATOR:` drawer counts when you wrote it, or an agent did and
+  you have since changed it (answered it) or accepted it. A question an
+  agent asked that is still as written is skipped.
 - The result is any text, with nothing added around it. It is marked as
   the agent's, like its other edits, until you accept it
   (`M-x sidecar-accept`).
@@ -200,7 +203,7 @@ Two problems, both in the parser.
   nothing more.
 - The limit is on the attachment, not on one heading: the agent can
   write the result of any heading that has a `CUSTOM_ID` and an
-  `:AGENT:` drawer.
+  `:AGENT:` drawer, or an `:OPERATOR:` drawer as above.
 
 `sidecar result` works for an agent without the limit too.
 How a heading is named, and who gives it its `CUSTOM_ID`, is in
@@ -279,7 +282,7 @@ In the sandbox, `sidecar` is the agent's:
 | `sidecar output RUN [--json]` | one run's status, stderr and output |
 | `sidecar append [--under 'A / B'] [TEXT]` | add TEXT, or stdin, at the end of that subtree or of the notebook |
 | `sidecar replace --old S\|--old-file F [--new S\|--new-file F]` | replace the one occurrence; the new text may come on stdin |
-| `sidecar result --id CUSTOM_ID [TEXT]` | write TEXT, or stdin, as the result of that heading, after its `:AGENT:` drawer |
+| `sidecar result --id CUSTOM_ID [TEXT]` | write TEXT, or stdin, as the result of that heading, after its `:AGENT:` or `:OPERATOR:` drawer |
 
 The files and events are described in [doc/protocol.md](doc/protocol.md).
 
