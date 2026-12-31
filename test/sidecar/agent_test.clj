@@ -73,14 +73,15 @@
               (is (str/includes? (:out out) "status: done")))
             (testing "ack moves the cursor, and the host sees it"
               (is (= (str "acked " seq) (:out (box! dirs nil "ack" seq))))
-              (is (wait #(some-> (:behind (last (filter (fn [e] (= "agent" (:event e))) @events))) (<= 1)))
-                  "nothing is behind but, maybe, the change the result itself made"))))
-        (testing "an edit by the operator shows as a change under its heading"
+              (is (wait #(some-> (:behind (last (filter (fn [e] (= "agent" (:event e))) @events))) zero?))
+                  "the change the result itself made is not behind"))))
+        (testing "an edit by the operator is in the feed, under its heading, and does not wake the agent"
           (box! dirs nil "ack" (str (:seq @(:feed (first (agent/agents @mgr))))))
           (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-min)) (search-forward \"intro\") (insert \" by hand\"))"
                                     (pr-str file)))
-          (is (wait #(re-find #"change \S*operator\S* .*\[Facts\]" (:out (box! dirs nil "follow" "--wake" "--once"))))
-              (str (:out (box! dirs nil "follow" "--once")) "\n" (slurp (str (fs/path (:feed dirs) "events.jsonl"))))))
+          (is (wait #(re-find #"change \S*operator\S* .*\[Facts\]" (:out (box! dirs nil "follow" "--once"))))
+              (slurp (str (fs/path (:feed dirs) "events.jsonl"))))
+          (is (= "" (str/trim (:out (box! dirs nil "follow" "--wake" "--once"))))))
         (testing "nothing unsafe is taken from the outbox"
           (fs/create-sym-link (fs/path (:outbox dirs) "edits" "evil.json") "/etc/passwd")
           (spit (str (fs/path (:outbox dirs) "edits" "bad.json")) "not json")

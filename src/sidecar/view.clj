@@ -452,7 +452,7 @@
               (field "role" (or (:role a) "—"))
               (path-field "notebook" (:file a) width)
               (field "sandbox" (or (:box a) "none: the directories below are for whatever mounts them"))
-              (field "events" (str (:seq a 0) " written, " (:behind a 0) " the agent has not acked"))
+              (field "events" (str (:seq a 0) " written, " (:behind a 0) " to act on, not acked"))
               (field "edits" (str (:applied a 0) " applied, " (:refused a 0) " refused"))]
              (when (:error a) [(field "error" (paint :err (:error a)))])
              ["" (section "talk to it" width)

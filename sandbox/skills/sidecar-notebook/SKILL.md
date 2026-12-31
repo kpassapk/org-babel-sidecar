@@ -5,7 +5,7 @@ description: >
   org-babel-sidecar sandbox. Use this whenever the `sidecar` command exists
   (SIDECAR_FEED is set): to read the notebook, to add or change text and
   source blocks in it, to learn what a block printed when the operator ran
-  it, and to wait for what the operator does next.
+  it, and to wait for the next run.
 ---
 
 # Working on a notebook through the sidecar
@@ -24,13 +24,15 @@ operator sees every command before it runs.
 
 ## The loop
 
-1. `sidecar status`: is the notebook attached, and how far behind are you.
+1. `sidecar status`: is the notebook `attached`, and how many events that
+   need something from you have you not acked (`behind`).
 2. Read the notebook: `cat "$(sidecar notebook)"`. This is the buffer's
    text as it is now, the operator's unsaved edits included. It is
    read-only: you change the notebook only with `sidecar append`,
    `sidecar replace` and `sidecar result`.
 3. Start **one** Monitor on `sidecar follow --wake` and keep it running.
-   Each line it prints is something to act on.
+   Each line it prints is something to act on. The operator's typing and
+   saves print nothing: when they want something of you, they prompt you.
 4. When a line arrives, handle it, then `sidecar ack SEQ` with the seq of
    the last line you handled. Acked events are not shown again; anything
    you have not acked comes back if the Monitor restarts.
@@ -42,9 +44,7 @@ If the Monitor ends (it has a time limit), start it again. Nothing is lost.
 ```
 5 run done wb.org:43 3fa9c2d81b07 #host-os [Host facts / OS]
 6 run error wb.org:51 77b0e1c2a9d4 [Host facts / Disk]
-9 change operator [Host facts / Disk] [Notes]
-10 save wb.org
-13 change agent:code [Review]
+9 change agent:code [Review]
 11 gate declined wb.org:60
 ! ack 12
 ```
@@ -52,14 +52,17 @@ If the Monitor ends (it has a time limit), start it again. Nothing is lost.
 | Line | Meaning | Do |
 |---|---|---|
 | `run done`, `run error` | the operator ran a block; the id is the run | `sidecar output ID`, then continue |
-| `change operator [..]` | the operator edited under those headings | read the notebook again before you edit there |
 | `change agent:ROLE [..]` | another agent of this notebook, the one in that role, edited under those headings | read the notebook again before you edit there |
 | `gate declined` | the operator chose not to run your block | do not insist; ask, or propose something else |
 | `gate refused` | the block may not run as written | fix what the reason says |
-| `save`, `revert` | the file was saved or reloaded | usually nothing |
+| `revert` | the file was reloaded from disk | read the notebook again before you edit |
 | `! ack N` | events up to N need nothing from you | `sidecar ack N` |
 | `! detached …` | the session ended | stop writing; tell the user |
 | other `! …` lines | notices about the feed | read them; they say what to do |
+
+You are not told when the operator edits, so read the notebook again each
+time you are woken or prompted, and before you change it. A `change` can
+name `operator` beside `agent:ROLE`, when both edited at once.
 
 The line number is where the block was when it ran and goes stale; the
 `#name` and the `[heading path]` do not.
@@ -140,8 +143,8 @@ How to write blocks the operator will want to run:
   Do not invent a target or a `:dir`.
 - Prefer read-only commands. When a block changes something, say so in
   the sentence above it.
-- Do not edit text the operator is working on. After a `change operator`
-  line, read again first.
+- Do not edit text the operator is working on. Read the notebook again
+  right before you edit.
 
 Your text is marked in the operator's Emacs until they accept it, and a
 block you wrote or changed asks them before it runs. Changing a block

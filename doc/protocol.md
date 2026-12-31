@@ -138,14 +138,18 @@ opened. An attach opens a new feed: the old `events.jsonl` becomes
   goes on from seq 1. An ack in the new feed passes the old one.
 - `--wake` waits until 750 ms pass without an event (at most 3 s from
   the first), then prints the batch without what needs nothing: a run
-  that only started, a change with neither `operator` nor an
-  `agent:ROLE` among its causes, an `edit`, an `approved` or `accepted`
-  gate, a gate about another agent's text only. When the batch's last
-  event is one of those, `! ack N` ends it.
+  that only started, a change with no `agent:ROLE` among its causes (so
+  not the operator's typing), a `save`, an `edit`, an `approved` or
+  `accepted` gate, a gate about another agent's text only. When the
+  batch's last event is one of those, `! ack N` ends it. A batch of
+  nothing else prints nothing, since any line wakes the agent; its events
+  stay unacked until the agent acks a later one.
 - The sidecar rewrites `status.json` every 3 s. `follow` says when
   `heartbeat` has not changed for 15 s, by its own clock: the two clocks
   are never compared.
-- The sidecar reads `cursor.json` to show how far behind the agent is.
+- The sidecar reads `cursor.json` to show how far behind the agent is:
+  how many events after the cursor `--wake` would print. `behind` in
+  `sidecar status` is the same count.
 
 ### Edits
 

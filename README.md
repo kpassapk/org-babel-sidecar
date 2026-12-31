@@ -92,7 +92,7 @@ sidecar console [--dir D] [--server S] [--no-box]
 | **Notebook** | one file's headings and blocks, from the buffer's text when it has unsaved edits. Each block has its last run; `▌` is where your point is |
 | **Runs** | every block run, newest first: sync, async, and the blocks a `:var` reference ran (`↳`) |
 | **Problems** | failed runs, Emacs errors and warnings in notebooks, blocks the gate refused, edits refused as unsafe, agents that stopped |
-| **Agents** | each attachment: its role, its state, how many events the agent has not acked, edits applied and refused |
+| **Agents** | each attachment: its role, its state, how many events that need action the agent has not acked (`behind`: not your typing or saves), edits applied and refused |
 
 Under 100 columns only the pane with the keyboard is shown.
 
@@ -125,7 +125,9 @@ each, without the console.
 3. The agent's text appears in the buffer with a bar beside it. Each of
    its edits is one undo step.
 4. Run a block it wrote with `C-c C-c`. Emacs shows the block and asks
-   first. The agent is woken with the run and reads its output.
+   first. The agent is woken with the run and reads its output. Your
+   typing and saves do not wake it: to ask it something, prompt it in its
+   terminal. It reads the buffer as it is then.
 5. `M-x sidecar-accept` (block, region or text at point) or
    `sidecar-accept-buffer` takes the bar away without running;
    `sidecar-next-agent-text` moves to the next marked text.
@@ -155,8 +157,7 @@ taken is refused.
 - The mode line has each agent as `ROLE:NAME`, with `!` while text of
   that role is not accepted.
 - An agent is told of another's edit as `change agent:ROLE`, and is
-  woken by it as by yours. Its own edit is `change agent`, and wakes
-  nobody. A block you decline to run is told to the agent whose block
+  woken by it. Its own edit is `change agent`, and does not wake it. A block you decline to run is told to the agent whose block
   it is.
 - Detaching one agent leaves the others attached.
 
@@ -271,9 +272,9 @@ In the sandbox, `sidecar` is the agent's:
 
 | Command | Answers |
 |---|---|
-| `sidecar status` | the feed, the agent's `role`, the notebook's path, `attached`, the cursor, `behind` |
+| `sidecar status` | the feed, the agent's `role`, the notebook's path, `attached`, the cursor, `behind`: how many events that need action are not acked |
 | `sidecar notebook` | the path of the notebook's text |
-| `sidecar follow [--wake [MS]] [--once \| --count N] [--json] [--after SEQ]` | a line per event after the cursor; `--wake` batches, and prints only what needs action |
+| `sidecar follow [--wake [MS]] [--once \| --count N] [--json] [--after SEQ]` | a line per event after the cursor; `--wake` batches, and prints only what needs action: not your typing or saves |
 | `sidecar ack SEQ` | events up to SEQ are handled |
 | `sidecar output RUN [--json]` | one run's status, stderr and output |
 | `sidecar append [--under 'A / B'] [TEXT]` | add TEXT, or stdin, at the end of that subtree or of the notebook |
