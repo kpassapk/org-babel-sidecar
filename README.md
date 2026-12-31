@@ -261,6 +261,32 @@ What stays for the life of the Emacs: the gate's advice on
 agent text; the mode-line entry; and the `sidecar-accept` commands. cljbang
 and podless's own listener stay too, as podless-emacs documents.
 
+### Hooks
+
+For Lisp in your Emacs that shows what agents have written, and has to
+know when to update:
+
+| Abnormal hook | Run | Arguments |
+|---|---|---|
+| `sidecar-text-written-functions` | after an agent's edit is applied | `BEG END ROLE`: what it wrote, and the agent's role. `BEG` equals `END` when it only deleted |
+| `sidecar-text-accepted-functions` | after agent text is accepted, by `sidecar-accept`, `sidecar-accept-buffer` or a yes at the gate | `BEG END ROLES`: what was accepted, and the roles of the agents whose text it was |
+
+```elisp
+(add-hook 'sidecar-text-written-functions
+          (lambda (_beg _end role)
+            (message "%s wrote in %s" role (buffer-name))))
+```
+
+- The notebook's buffer is current, and widened.
+- `add-hook` works before a sidecar has loaded `sidecar.el`.
+- An error in a function is shown as a message. The edit or the
+  acceptance stands.
+- A yes at the gate runs the accepted hook before the block runs, once
+  for the block and, for a `#+call:`, once for the block it names, where
+  they hold agent text.
+- Only these two things run them: not your own editing, an undo or a
+  revert, though each can change how much agent text there is.
+
 ## Commands
 
 | Command | Does |

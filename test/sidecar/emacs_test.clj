@@ -212,6 +212,45 @@
 
 (defn- text-event? [file] #(and (= "text" (:event %)) (= file (:file %))))
 
+(deftest text-hooks
+  (let [file (notebook! "hooks.org" "* Facts\nintro\n")
+        ;; each call as [the text of BEG..END, the role or roles]
+        seen (fn [] (emacs/eval! *link* "(vconcat (mapcar (lambda (c) (vector (car c) (format \"%s\" (cadr c)))) (reverse sidecar-test-seen)))"))
+        note "(lambda (beg end who) (push (list (buffer-substring-no-properties beg end) who) sidecar-test-seen))"]
+    (emacs/eval! *link* (format "(progn (defvar sidecar-test-seen nil) (setq sidecar-test-seen nil)
+                                  (add-hook 'sidecar-text-written-functions %s)
+                                  (add-hook 'sidecar-text-accepted-functions %s))"
+                                note note))
+    (try
+      (emacs/call *link* 'sidecar-attach file "h1")
+      (testing "an edit tells what it wrote and whose it is, though the buffer is narrowed"
+        (el file "(goto-char (point-max)) (narrow-to-region (point-min) 3)")
+        (edit! file {:op "replace" :old "intro" :new "introduction"})
+        (el file "(widen)")
+        (is (= [["duction" "doc"]] (seen))))
+      (testing "a refused edit wrote nothing"
+        (edit! file {:op "append" :text "#+SETUPFILE: x"})
+        (is (= 1 (count (seen)))))
+      (testing "accepting tells once, and not where there is nothing to accept"
+        (emacs/eval! *link* "(setq sidecar-test-seen nil)")
+        (el file "(sidecar-accept-buffer) (sidecar-accept-buffer)")
+        (is (= [["* Facts\nintroduction\n" "(doc)"]] (seen))))
+      (testing "a yes at the gate is an acceptance"
+        (edit! file {:op "append" :text "#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src"})
+        (emacs/eval! *link* "(setq sidecar-test-seen nil)")
+        (emacs/eval! *link* "(setq sidecar-confirm-function (lambda (&rest _) t))")
+        (run-block! file "(+ 1 2)")
+        (is (= [["#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src" "(doc)"]] (seen))))
+      (testing "a function that fails leaves the edit applied and answered"
+        (emacs/eval! *link* "(add-hook 'sidecar-text-written-functions (lambda (&rest _) (error \"boom\")))")
+        (is (:line (edit! file {:op "append" :text "after"})))
+        (is (str/includes? (:text (emacs/call *link* 'sidecar-text file)) "after")))
+      (finally
+        (emacs/eval! *link* "(progn (setq sidecar-text-written-functions nil
+                                         sidecar-text-accepted-functions nil
+                                         sidecar-confirm-function #'sidecar--confirm))")
+        (emacs/call *link* 'sidecar-detach file)))))
+
 (deftest two-agents
   (let [file (notebook! "two.org" "* Plan\nintro\n\n* Review\nnotes\n")]
     (emacs/eval! *link* "(setq sidecar-test-what nil
