@@ -100,15 +100,17 @@
          (str/join " "))))
 
 (defn needs-action?
-  "Whether `--wake` shows the event: a run that ended, what the operator
-  or another agent (`agent:ROLE`) changed, what the operator saved or
-  refused.  Not the agent's own changes coming back, a run that has only
-  started, a block the operator let run (its result follows), or what
-  was decided about another agent's block."
+  "Whether `--wake` shows the event: a run that ended, what another agent
+  (`agent:ROLE`) changed, a block of this agent's the operator refused, a
+  revert.  Not the operator's typing and saves, which ask nothing of the
+  agent, its own changes coming back, a run that has only started, a
+  block the operator let run (its result follows), or what was decided
+  about another agent's block."
   [{:keys [event phase causes decision agents]}]
   (case event
     "run"    (= "end" phase)
-    "change" (boolean (some #(or (= "operator" %) (str/starts-with? (str %) "agent:")) causes))
+    "change" (boolean (some #(str/starts-with? (str %) "agent:") causes))
+    "save"   false
     "gate"   (and (contains? #{"declined" "refused"} decision) (own? agents))
     "edit"   false
     true))
@@ -268,12 +270,14 @@
 
 (defn- print-batch!
   "Print `events`; with `wake?` only those that need action, and `! ack N`
-  when the last one is not among them.  Returns how many lines it printed."
+  after them when the last one is not among them.  When none needs action
+  nothing is printed, `! ack N` neither: any line wakes the agent.  Returns
+  how many events it printed."
   [events {:keys [json wake?]}]
   (let [shown (if wake? (filter needs-action? events) events)]
     (doseq [e shown]
       (out! (if json (json/generate-string e) (line e))))
-    (when (and wake? (seq events) (not (needs-action? (last events))))
+    (when (and wake? (seq shown) (not (needs-action? (last events))))
       (out! "! ack" (:seq (last events))))
     (count shown)))
 

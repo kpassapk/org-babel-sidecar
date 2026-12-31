@@ -39,11 +39,13 @@
 (deftest what-wakes-the-agent
   (is (box/needs-action? run-end))
   (is (not (box/needs-action? (assoc run-end :phase "start"))))
-  (is (box/needs-action? {:event "change" :causes ["run" "operator"]}))
+  (is (not (box/needs-action? {:event "change" :causes ["operator"]})) "typing asks nothing of the agent")
+  (is (not (box/needs-action? {:event "change" :causes ["run" "operator"]})))
+  (is (box/needs-action? {:event "change" :causes ["operator" "agent:code"]}))
   (is (not (box/needs-action? {:event "change" :causes ["agent"]})))
   (is (not (box/needs-action? {:event "change" :causes ["run"]})))
   (is (box/needs-action? {:event "change" :causes ["agent:code"]})
-      "what another agent on the notebook changed is news, as what the operator did")
+      "what another agent on the notebook changed is news")
   (is (not (box/needs-action? {:event "change" :causes ["agent" "run"]})))
   (is (box/needs-action? {:event "gate" :decision "declined"}))
   (is (box/needs-action? {:event "gate" :decision "declined" :agents ["agent:code" "agent"]}))
@@ -51,7 +53,23 @@
       "another agent's block that was not run is that agent's business")
   (is (not (box/needs-action? {:event "gate" :decision "approved"})))
   (is (not (box/needs-action? {:event "edit" :ok true})))
-  (is (box/needs-action? {:event "save"})))
+  (is (not (box/needs-action? {:event "save"})))
+  (is (box/needs-action? {:event "revert"})))
+
+(deftest typing-prints-nothing
+  (with-dirs
+    (fn [dirs]
+      (let [f    (feed/open! (:feed dirs) {:name "wb" :role "doc" :notebook "wb.org"})
+            wake #(:lines (box! dirs "follow" "--wake" "--once"))]
+        (feed/append! f {:event "change" :causes ["operator"] :headings [["Notes"]]})
+        (feed/append! f {:event "save" :file "wb.org"})
+        (is (= [""] (wake)) "not even a seq to ack: any line wakes the agent")
+        (is (= ["1 change operator [Notes]" "2 save wb.org"] (:lines (box! dirs "follow" "--once"))))
+        (feed/append! f run-end)
+        (feed/append! f {:event "change" :causes ["operator"] :headings [["Notes"]]})
+        (is (= ["3 run done wb.org:43 3fa9c2d81b07 #host-os [Host facts / OS]" "! ack 4"] (wake)))
+        (box! dirs "ack" "4")
+        (is (= [""] (wake)))))))
 
 (deftest follow-and-ack
   (with-dirs
