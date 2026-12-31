@@ -83,6 +83,38 @@
           (remove str/blank? (str/split-lines (slurp (str path)))))
     []))
 
+;;; What the agent has to act on
+
+(defn own?
+  "Whether `agents`, whose text a gate decided about, has this agent.
+  A feed that does not say whose has one agent."
+  [agents]
+  (or (empty? agents) (boolean (some #{"agent"} agents))))
+
+(defn needs-action?
+  "Whether `follow --wake` shows the event, and `behind` counts it: a run
+  that ended, what another agent (`agent:ROLE`) changed, a block of this
+  agent's the operator refused, a revert.  Not the operator's typing and
+  saves, which ask nothing of the agent, its own changes coming back, a run that has only started, a
+  block the operator let run (its result follows), or what was decided
+  about another agent's block."
+  [{:keys [event phase causes decision agents]}]
+  (case event
+    "run"    (= "end" phase)
+    "change" (boolean (some #(str/starts-with? (str %) "agent:") causes))
+    "save"   false
+    "gate"   (and (contains? #{"declined" "refused"} decision) (own? agents))
+    "edit"   false
+    true))
+
+(defn count-behind
+  "How many of `seqs`, those of the events in the feed of `epoch` that
+  need action, are after the agent's `cursor`.  A cursor of another epoch
+  has acked none of them."
+  [epoch cursor seqs]
+  (let [acked (if (= epoch (:epoch cursor)) (:seq cursor) 0)]
+    (count (filter #(> % acked) seqs))))
+
 ;;; The sidecar's side
 
 (defn- status
@@ -110,7 +142,9 @@
       (fs/create-dirs (fs/path dir sub)))
     (spit (str (fs/path dir events-file)) "")
     (let [feed (atom {:dir (str dir) :name name :role role :write write :notebook notebook
-                      :epoch epoch :seq 0 :attached true})]
+                      :epoch epoch :seq 0 :attached true
+                      ;; the seqs of the events that need action, for `behind`
+                      :action-seqs []})]
       (put-json! (fs/path dir status-file) (status @feed epoch))
       feed)))
 
@@ -124,7 +158,10 @@
   [feed event]
   ;; one writer at a time: a reader skips a seq that lands after a later one
   (locking feed
-    (let [{:keys [dir epoch seq name]} (swap! feed update :seq inc)
+    (let [{:keys [dir epoch seq name]}
+          (swap! feed (fn [{:keys [seq] :as f}]
+                        (cond-> (assoc f :seq (inc seq))
+                          (needs-action? event) (update :action-seqs conj (inc seq)))))
           event (assoc event :seq seq :feed name :epoch epoch)]
       (Files/write (fs/path dir events-file)
                    (.getBytes (str (json/generate-string event) "\n") "UTF-8")
@@ -191,9 +228,7 @@
           (select-keys c [:epoch :seq]))))))
 
 (defn behind
-  "How many of the feed's events the agent has not acked."
+  "How many of the feed's events that need action the agent has not acked."
   [feed cursor]
-  (let [{:keys [epoch seq]} @feed]
-    (if (= epoch (:epoch cursor))
-      (max 0 (- seq (:seq cursor)))
-      seq)))
+  (let [{:keys [epoch action-seqs]} @feed]
+    (count-behind epoch cursor action-seqs)))

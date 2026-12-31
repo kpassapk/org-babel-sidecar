@@ -77,12 +77,6 @@
   (when-let [nb (:notebook (status d))]
     (str (fs/path feed "notebook" nb))))
 
-(defn- own?
-  "Whether `agents`, whose text a gate decided about, has this agent.
-  A feed that does not say whose has one agent."
-  [agents]
-  (or (empty? agents) (boolean (some #{"agent"} agents))))
-
 (defn line
   "One event as `follow` prints it."
   [{:keys [seq event phase status decision file line id name outline causes headings ok error op agents]}]
@@ -93,27 +87,11 @@
                      (when (not-empty outline) (path outline))]
            "change" (concat [seq "change" (str/join "+" causes)] (map path headings))
            ;; a decision about another agent's text says whose
-           "gate"   [seq "gate" decision where (when-not (own? agents) (str/join "+" agents))]
+           "gate"   [seq "gate" decision where (when-not (feed/own? agents) (str/join "+" agents))]
            "edit"   [seq "edit" (if ok "applied" "refused") op (when line (str "line " line)) error]
            [seq event where])
          (remove nil?)
          (str/join " "))))
-
-(defn needs-action?
-  "Whether `--wake` shows the event: a run that ended, what another agent
-  (`agent:ROLE`) changed, a block of this agent's the operator refused, a
-  revert.  Not the operator's typing and saves, which ask nothing of the
-  agent, its own changes coming back, a run that has only started, a
-  block the operator let run (its result follows), or what was decided
-  about another agent's block."
-  [{:keys [event phase causes decision agents]}]
-  (case event
-    "run"    (= "end" phase)
-    "change" (boolean (some #(str/starts-with? (str %) "agent:") causes))
-    "save"   false
-    "gate"   (and (contains? #{"declined" "refused"} decision) (own? agents))
-    "edit"   false
-    true))
 
 (defn- write-cursor! [{:keys [outbox]} epoch seq]
   (feed/put-atomic! (fs/path outbox feed/cursor-file)
@@ -131,7 +109,10 @@
                        :seq n
                        :notebook-path (notebook-path d)
                        :cursor c
-                       :behind (if (= (:epoch st) (:epoch c)) (max 0 (- n (:seq c))) n)))))))
+                       :behind (feed/count-behind
+                                (:epoch st) c
+                                (map :seq (filter feed/needs-action?
+                                                  (feed/read-events (fs/path (:feed d) feed/events-file)))))))))))
 
 (defn- cmd-notebook [d _]
   (if-let [p (notebook-path d)]
@@ -274,10 +255,10 @@
   nothing is printed, `! ack N` neither: any line wakes the agent.  Returns
   how many events it printed."
   [events {:keys [json wake?]}]
-  (let [shown (if wake? (filter needs-action? events) events)]
+  (let [shown (if wake? (filter feed/needs-action? events) events)]
     (doseq [e shown]
       (out! (if json (json/generate-string e) (line e))))
-    (when (and wake? (seq shown) (not (needs-action? (last events))))
+    (when (and wake? (seq shown) (not (feed/needs-action? (last events))))
       (out! "! ack" (:seq (last events))))
     (count shown)))
 

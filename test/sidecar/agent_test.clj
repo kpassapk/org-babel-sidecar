@@ -73,8 +73,8 @@
               (is (str/includes? (:out out) "status: done")))
             (testing "ack moves the cursor, and the host sees it"
               (is (= (str "acked " seq) (:out (box! dirs nil "ack" seq))))
-              (is (wait #(some-> (:behind (last (filter (fn [e] (= "agent" (:event e))) @events))) (<= 1)))
-                  "nothing is behind but, maybe, the change the result itself made"))))
+              (is (wait #(some-> (:behind (last (filter (fn [e] (= "agent" (:event e))) @events))) zero?))
+                  "the change the result itself made is not behind"))))
         (testing "an edit by the operator is in the feed, under its heading, and does not wake the agent"
           (box! dirs nil "ack" (str (:seq @(:feed (first (agent/agents @mgr))))))
           (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-min)) (search-forward \"intro\") (insert \" by hand\"))"

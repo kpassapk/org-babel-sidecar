@@ -24,7 +24,8 @@ operator sees every command before it runs.
 
 ## The loop
 
-1. `sidecar status`: is the notebook attached, and how far behind are you.
+1. `sidecar status`: is the notebook `attached`, and how many events that
+   need something from you have you not acked (`behind`).
 2. Read the notebook: `cat "$(sidecar notebook)"`. This is the buffer's
    text as it is now, the operator's unsaved edits included. It is
    read-only: you change the notebook only with `sidecar append`,

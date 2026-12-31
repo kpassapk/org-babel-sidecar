@@ -147,7 +147,9 @@ opened. An attach opens a new feed: the old `events.jsonl` becomes
 - The sidecar rewrites `status.json` every 3 s. `follow` says when
   `heartbeat` has not changed for 15 s, by its own clock: the two clocks
   are never compared.
-- The sidecar reads `cursor.json` to show how far behind the agent is.
+- The sidecar reads `cursor.json` to show how far behind the agent is:
+  how many events after the cursor `--wake` would print. `behind` in
+  `sidecar status` is the same count.
 
 ### Edits
 

@@ -92,7 +92,7 @@ sidecar console [--dir D] [--server S] [--no-box]
 | **Notebook** | one file's headings and blocks, from the buffer's text when it has unsaved edits. Each block has its last run; `▌` is where your point is |
 | **Runs** | every block run, newest first: sync, async, and the blocks a `:var` reference ran (`↳`) |
 | **Problems** | failed runs, Emacs errors and warnings in notebooks, blocks the gate refused, edits refused as unsafe, agents that stopped |
-| **Agents** | each attachment: its role, its state, how many events the agent has not acked, edits applied and refused |
+| **Agents** | each attachment: its role, its state, how many events that need action the agent has not acked (`behind`: not your typing or saves), edits applied and refused |
 
 Under 100 columns only the pane with the keyboard is shown.
 
@@ -272,7 +272,7 @@ In the sandbox, `sidecar` is the agent's:
 
 | Command | Answers |
 |---|---|
-| `sidecar status` | the feed, the agent's `role`, the notebook's path, `attached`, the cursor, `behind` |
+| `sidecar status` | the feed, the agent's `role`, the notebook's path, `attached`, the cursor, `behind`: how many events that need action are not acked |
 | `sidecar notebook` | the path of the notebook's text |
 | `sidecar follow [--wake [MS]] [--once \| --count N] [--json] [--after SEQ]` | a line per event after the cursor; `--wake` batches, and prints only what needs action: not your typing or saves |
 | `sidecar ack SEQ` | events up to SEQ are handled |
