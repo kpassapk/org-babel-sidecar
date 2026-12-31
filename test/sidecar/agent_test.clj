@@ -265,3 +265,71 @@
         (some-> @mgr agent/stop!)
         (emacs/stop! link)
         (fs/delete-tree dir)))))
+
+(deftest results-after-operator-drawers
+  (let [dir   (str (fs/canonicalize (fs/create-temp-dir {:prefix "sidecar-question"})))
+        file  (str (fs/path dir "task.org"))
+        start (str "* Task\n:PROPERTIES:\n:CUSTOM_ID: task\n:END:\n"
+                   ":AGENT:\nDo it\n:END:\n")
+        _     (spit file start)
+        mgrs  (atom [])
+        link  (emacs/start! {:target :batch :setup setup
+                             :on-event (fn [e] (doseq [m @mgrs] (agent/handle-event! m e)))})
+        manager! (fn [role]
+                   (let [m (agent/start-polling!
+                            (agent/manager link (fn [_]) {:root (str (fs/path dir role))}))]
+                     (swap! mgrs conj m)
+                     m))]
+    (try
+      (let [attach!  (fn [m name opts]
+                       (let [att (agent/attach! m file (merge {:box? false :name name} opts))]
+                         {:feed (:feed att) :outbox (:outbox att)}))
+            doc      (attach! (manager! "doc") "writer" {:role "doc"})
+            code     (attach! (manager! "code") "coder" {:role "code" :result-only true})
+            text     #(:text (emacs/call link 'sidecar-text file))
+            ask      (fn [q] (is (= 0 (:exit (box! doc (str ":OPERATOR:\n" q "\n:END:\n")
+                                                   "append")))))
+            result   (fn [body] (is (= 0 (:exit (box! code body "result" "--id" "task")))))
+            in-buffer (fn [code]
+                        (emacs/eval! link (format "(with-current-buffer (find-buffer-visiting %s) (goto-char (point-min)) %s)"
+                                                  (pr-str file) code)))
+            after    (fn [s more] (str/includes? (text) (str s "\n:END:\n" more "\n")))]
+        (testing "an agent's question that is open is skipped"
+          (ask "Which one?")
+          (result "First.")
+          (is (after "Do it" "First.")))
+        (testing "one the operator answered counts"
+          (in-buffer "(search-forward \"Which one?\") (insert \"\\nThe red one\")")
+          (result "Second.")
+          (is (after "The red one" "Second."))
+          (is (after "Do it" "First.")))
+        (testing "the next result replaces the one after it"
+          (result "Second again.")
+          (is (after "The red one" "Second again."))
+          (is (not (str/includes? (text) "Second."))))
+        (testing "one the operator accepted counts"
+          (ask "Sure?")
+          (in-buffer "(search-forward \"Sure?\") (sidecar-accept (- (point) 2) (point))")
+          (result "Third.")
+          (is (after "Sure?" "Third.")))
+        (testing "an open question stays one across a revert"
+          (ask "And now?")
+          (in-buffer "(save-buffer) (revert-buffer t t)")
+          (result "Fourth.")
+          (is (after "Sure?" "Fourth."))
+          (is (not (after "And now?" "Fourth."))))
+        (testing "one the operator wrote counts"
+          (in-buffer "(goto-char (point-max)) (insert \"\\n:operator:\\nGo on\\n:END:\\n\")")
+          (result "Fifth.")
+          (is (after "Go on" "Fifth.")))
+        (testing "a question in a result counts once answered"
+          (result "Which size?\n:OPERATOR:\nSize?\n:END:")
+          (result "Which size?\n:OPERATOR:\nSize?\n:END:")
+          (is (= 1 (count (re-seq #"Size\?\n" (text)))))
+          (in-buffer "(search-forward \"\\nSize?\\n\") (insert \"Large\\n\")")
+          (result "Sixth.")
+          (is (after "Large" "Sixth."))))
+      (finally
+        (run! agent/stop! @mgrs)
+        (emacs/stop! link)
+        (fs/delete-tree dir)))))

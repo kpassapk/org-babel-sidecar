@@ -108,7 +108,8 @@ Write longer text to a file in `/work` first and pass the file: it avoids
 quoting mistakes.
 
 Write the result of a heading that has a `:CUSTOM_ID:` and an `:AGENT:`
-drawer, right after that drawer:
+drawer, right after that drawer. An `:OPERATOR:` drawer the operator
+wrote, answered or accepted counts too, and the last of them is taken:
 
 ```
 sidecar result --id review < /work/result.org

@@ -12,7 +12,8 @@
 ;;
 ;; A buffer has one agent per role at most: a second agent attaches in
 ;; another role, with its own name.  An agent may be attached to write
-;; results only: the text after a heading's :AGENT: drawer.
+;; results only: the text after a heading's :AGENT: drawer, or after an
+;; :OPERATOR: drawer the operator answered.
 ;;
 ;; The hooks and advice that report are removed when the last sidecar
 ;; disconnects.  The gate stays for as long as this file is loaded: text
@@ -131,6 +132,10 @@ Global, not buffer-local: `revert-buffer' kills buffer-locals.")
 (defvar sidecar--reverting (make-hash-table :test 'eq :weakness 'key)
   "Buffer to the agent-written texts it held before a revert.
 Each is (TEXT . ROLE), the oldest mark first.")
+
+(defvar sidecar--reverting-questions
+  (make-hash-table :test 'eq :weakness 'key)
+  "Buffer to the texts of its open questions, held across a revert.")
 
 (defvar sidecar--focus nil
   "The (FILE . LINE) last told as the operator's place.")
@@ -345,6 +350,54 @@ MARK is the number of a mark that is made again; a new mark is the newest."
       (sidecar--bars beg end)
       o)))
 
+;; An :OPERATOR: drawer an agent wrote is a question to the operator.  It
+;; carries a second overlay, `sidecar-question', until the operator changes
+;; or accepts it: a result does not go after a question still open.  The
+;; agent overlay cannot tell, since what is typed inside it is part of it.
+
+(defun sidecar--on-question-change (overlay after &rest _)
+  "Drop OVERLAY, a question's, once someone but an agent changed it."
+  (when (and after (not (eq sidecar--cause 'agent)))
+    (delete-overlay overlay)))
+
+(defun sidecar--question-overlays (beg end)
+  "The question overlays that overlap BEG..END."
+  (seq-filter (lambda (o) (overlay-get o 'sidecar-question))
+              (overlays-in beg end)))
+
+(defun sidecar--question (beg end)
+  "Mark BEG..END, an :OPERATOR: drawer, as a question not answered yet."
+  (let ((o (make-overlay beg end nil t nil)))
+    (overlay-put o 'sidecar-question t)
+    (overlay-put o 'evaporate t)
+    (overlay-put o 'modification-hooks '(sidecar--on-question-change))))
+
+(defun sidecar--drawer-after ()
+  "The start of the line after the :END: of the drawer at point."
+  (save-excursion
+    (goto-char (org-element-property :end (org-element-at-point)))
+    (skip-chars-backward " \t\n")
+    (forward-line 1)
+    (point)))
+
+(defun sidecar--mark-questions (beg end)
+  "Mark the :OPERATOR: drawers that an agent's edit of BEG..END opened.
+Those are the drawers whose first line it wrote, or wrote part of: an
+edit inside a drawer of the operator's does not make it a question."
+  (let ((case-fold-search t))
+    (save-excursion
+      (goto-char beg)
+      (beginning-of-line)
+      (while (re-search-forward "^[ \t]*:OPERATOR:[ \t]*$" nil t)
+        (let ((first (match-beginning 0))
+              (last (match-end 0)))
+          (when (and (< first end) (> last beg))
+            (save-excursion
+              (goto-char first)
+              (when (and (eq (org-element-type (org-element-at-point)) 'drawer)
+                         (not (sidecar--question-overlays first last)))
+                (sidecar--question first (1- (sidecar--drawer-after)))))))))))
+
 (defun sidecar--blocks-touching (beg end)
   "The regions (BEG . END) of the runnable elements that overlap BEG..END."
   (let ((case-fold-search t)
@@ -365,6 +418,7 @@ MARK is the number of a mark that is made again; a new mark is the newest."
   "Mark what an edit of BEG..END wrote: the text, and each block it touched.
 The marks are of the agent that is writing."
   (sidecar--overlay beg end)
+  (sidecar--mark-questions beg end)
   (let ((role (or sidecar--writer sidecar-default-role)))
     (pcase-dolist (`(,b . ,e) (sidecar--blocks-touching beg end))
       (let ((own (cl-find-if (lambda (o) (and (<= (overlay-start o) b)
@@ -382,6 +436,7 @@ The marks are of the agent that is writing."
 (defun sidecar--clear (beg end)
   "Accept BEG..END: no agent overlay covers it afterwards.
 An overlay that reaches past it keeps what is outside."
+  (mapc #'delete-overlay (sidecar--question-overlays beg end))
   (dolist (o (sidecar--agent-overlays beg end))
     ;; a result accepted in part is kept whole: see `sidecar--result'
     (overlay-put o 'sidecar-result nil)
@@ -450,7 +505,13 @@ Accepted text is no longer asked about before it runs."
                                 (sidecar--role o)))
                         (sidecar--by-age
                          (sidecar--agent-overlays (point-min) (point-max)))))
-               sidecar--reverting))))
+               sidecar--reverting)
+      (puthash (current-buffer)
+               (mapcar (lambda (o)
+                         (buffer-substring-no-properties
+                          (overlay-start o) (overlay-end o)))
+                       (sidecar--question-overlays (point-min) (point-max)))
+               sidecar--reverting-questions))))
 
 (defun sidecar--after-revert ()
   (when-let* ((marks (gethash (current-buffer) sidecar--reverting)))
@@ -460,10 +521,16 @@ Accepted text is no longer asked about before it runs."
         (widen)
         (remove-overlays (point-min) (point-max) 'sidecar-agent t)
         (remove-overlays (point-min) (point-max) 'sidecar-bar t)
+        (remove-overlays (point-min) (point-max) 'sidecar-question t)
         (pcase-dolist (`(,text . ,role) marks)
           (goto-char (point-min))
           (when (search-forward text nil t)
-            (sidecar--overlay (match-beginning 0) (match-end 0) role))))))
+            (sidecar--overlay (match-beginning 0) (match-end 0) role)))
+        (dolist (text (gethash (current-buffer) sidecar--reverting-questions))
+          (goto-char (point-min))
+          (when (search-forward text nil t)
+            (sidecar--question (match-beginning 0) (match-end 0))))
+        (remhash (current-buffer) sidecar--reverting-questions))))
   (sidecar--on-revert))
 
 (add-hook 'before-revert-hook #'sidecar--before-revert)
@@ -1253,10 +1320,11 @@ read it again"))
       (+ at (length gap)))))
 
 ;; A result is the one write of an agent that is attached to write results
-;; only.  It is plain text after the heading's :AGENT: drawer, with no markup
-;; of its own: the overlay that marks it carries `sidecar-result', the
-;; heading's CUSTOM_ID, until the text is accepted or changed.  Until then the
-;; next result replaces it; afterwards it is the operator's, and stays.
+;; only.  It is plain text after the heading's last :AGENT: drawer, or
+;; :OPERATOR: drawer that is not an open question, with no markup of its
+;; own: the overlay that marks it carries `sidecar-result', the heading's
+;; CUSTOM_ID, until the text is accepted or changed.  Until then the next
+;; result replaces it; afterwards it is the operator's, and stays.
 
 (defun sidecar--heading-by-id (id)
   "The position of the one heading whose CUSTOM_ID is ID."
@@ -1279,23 +1347,26 @@ read it again"))
       (n (error "%d headings have the CUSTOM_ID %s" n id)))))
 
 (defun sidecar--agent-drawer-end (beg end)
-  "The end of the last :AGENT: drawer in BEG..END, or nil.
-That is the start of the line after its :END:."
+  "The end of the last drawer to the agent in BEG..END, or nil.
+That is the start of the line after its :END:.  A drawer to the agent is
+an :AGENT: drawer, or an :OPERATOR: drawer the operator wrote, answered
+or accepted: not one still as an agent wrote it."
   (let ((case-fold-search t)
         found)
     (save-excursion
       (goto-char beg)
-      (while (re-search-forward "^[ \t]*:AGENT:[ \t]*$" end t)
-        (save-excursion
-          (beginning-of-line)
-          (let ((el (org-element-at-point)))
-            ;; not one quoted in a block, nor one that a result holds
-            (when (and (eq (org-element-type el) 'drawer)
-                       (not (get-char-property (point) 'sidecar-result)))
-              (goto-char (org-element-property :end el))
-              (skip-chars-backward " \t\n")
-              (forward-line 1)
-              (setq found (point)))))))
+      (while (re-search-forward "^[ \t]*:\\(AGENT\\|OPERATOR\\):[ \t]*$" end t)
+        (let ((operator (string-equal-ignore-case (match-string 1) "OPERATOR")))
+          (save-excursion
+            (beginning-of-line)
+            (let ((el (org-element-at-point)))
+              ;; not one quoted in a block, nor one that a result holds
+              (when (and (eq (org-element-type el) 'drawer)
+                         (not (get-char-property (point) 'sidecar-result)))
+                (let ((after (sidecar--drawer-after)))
+                  (unless (and operator
+                               (sidecar--question-overlays (point) after))
+                    (setq found after)))))))))
     found))
 
 (defun sidecar--below (level text)
@@ -1318,7 +1389,8 @@ They keep their levels relative to each other."
 
 (defun sidecar--result (id text)
   "Write TEXT as the result of the heading whose CUSTOM_ID is ID.
-It goes right after the heading's last :AGENT: drawer.  A result this
+It goes right after the heading's last :AGENT: drawer, or :OPERATOR:
+drawer that is not an open question.  A result this
 agent wrote after that drawer is replaced, if it was neither accepted nor
 changed since.  Headings in TEXT go below the heading."
   (unless (and (stringp id) (stringp text))
@@ -1328,7 +1400,8 @@ changed since.  Headings in TEXT go below the heading."
          ;; the heading's own text, without its subheadings
          (stop (save-excursion (goto-char head) (outline-next-heading) (point)))
          (drawer (or (sidecar--agent-drawer-end head stop)
-                     (error "the heading %s has no :AGENT: drawer" id)))
+                     (error "the heading %s has no :AGENT: drawer, \
+nor an :OPERATOR: one from the operator" id)))
          (old (cl-find-if
                (lambda (o)
                  (and (equal (overlay-get o 'sidecar-result) id)

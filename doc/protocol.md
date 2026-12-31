@@ -163,8 +163,10 @@ podless makes one undo step.
   between `old` and `new`.
 - `append` goes to the end of the subtree `under` names, or of the
   buffer, after one blank line.
-- `result` writes `text` right after the last `:AGENT:` drawer in the
-  own text of the heading whose `CUSTOM_ID` is `id`. It replaces the
+- `result` writes `text` right after the last `:AGENT:` or `:OPERATOR:`
+  drawer in the own text of the heading whose `CUSTOM_ID` is `id`. An
+  `:OPERATOR:` drawer that an agent wrote, and the operator has neither
+  changed nor accepted, is an open question and does not count. It replaces the
   result the same role wrote there, unless any of that was accepted or
   changed since, or the buffer reverted. If `text` has headings that are
   not below that heading, all its headings are moved down until they are.
@@ -182,7 +184,8 @@ and the agent is:
 
 - The heading has a `CUSTOM_ID` that no other heading in the file has.
 - The request to the agent is an `:AGENT:` drawer in the heading's own
-  text, not in a subheading's.
+  text, not in a subheading's. An `:OPERATOR:` drawer the operator
+  answered and sent is such a request too.
 - The launcher of the agent sees to the `CUSTOM_ID` and tells the agent
   the request. Sidecar does neither, and never runs a drawer. forge, for
   one, adds a missing `CUSTOM_ID` from the heading's title when the
@@ -194,4 +197,4 @@ and the agent is:
   that subheading, so write it above the result.
 
 Nothing ties an attachment to one heading: an agent can write the result
-of any heading that has a `CUSTOM_ID` and an `:AGENT:` drawer.
+of any heading that has a `CUSTOM_ID` and a drawer that `result` counts.
