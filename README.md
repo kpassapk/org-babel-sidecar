@@ -258,7 +258,9 @@ attached buffers are detached.
 
 What stays for the life of the Emacs: the gate's advice on
 `org-babel-execute-src-block`, which does nothing in a buffer without
-agent text; the mode-line entry; and the `sidecar-accept` commands. cljbang
+agent text; the mode-line entry; and the `sidecar-accept` commands. While
+a buffer has agent text you have not accepted, a function on
+`after-change-functions` stays too, for the last hook below. cljbang
 and podless's own listener stay too, as podless-emacs documents.
 
 ### Hooks
@@ -277,6 +279,30 @@ know when to update:
             (message "%s wrote in %s" role (buffer-name))))
 ```
 
+To show how much is not accepted, as a count or a flag, use this pair
+instead:
+
+| Name | |
+|---|---|
+| `(sidecar-unaccepted &optional BUFFER)` | function: the pieces of agent text in `BUFFER` you have not accepted, in order, each a plist `(:beg BEG :end END :role ROLE)`. Contiguous text of one role is one piece; where two agents wrote, their pieces overlap |
+| `sidecar-unaccepted-changed-hook` | normal hook, no arguments: how many pieces some role has is not what it was |
+
+```elisp
+(add-hook 'sidecar-unaccepted-changed-hook
+          (lambda ()
+            (message "%s: %d not accepted"
+                     (buffer-name) (length (sidecar-unaccepted)))))
+```
+
+It runs whatever the cause: an agent's edit, an acceptance, your own
+deletion, an undo, a revert; also after the agents have detached. It runs
+about 0.3 s after the change, once for changes made together, and not for
+typing that leaves the pieces as many as they were. It does not run when
+the buffer is killed. Text that an undo or a redo brings back has lost its
+mark, and is not counted.
+
+For all three hooks:
+
 - The notebook's buffer is current, and widened.
 - `add-hook` works before a sidecar has loaded `sidecar.el`.
 - An error in a function is shown as a message. The functions after it
@@ -284,8 +310,8 @@ know when to update:
 - A yes at the gate runs the accepted hook before the block runs, once
   for the block and, for a `#+call:`, once for the block it names, where
   they hold agent text.
-- Only these two things run them: not your own editing, an undo or a
-  revert, though each can change how much agent text there is.
+- Your own editing, an undo or a revert does not run the first two,
+  though each can change how much agent text there is.
 
 ## Commands
 
