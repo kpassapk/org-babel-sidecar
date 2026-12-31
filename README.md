@@ -279,8 +279,8 @@ know when to update:
 
 - The notebook's buffer is current, and widened.
 - `add-hook` works before a sidecar has loaded `sidecar.el`.
-- An error in a function is shown as a message. The edit or the
-  acceptance stands.
+- An error in a function is shown as a message. The functions after it
+  still run, and the edit or the acceptance stands.
 - A yes at the gate runs the accepted hook before the block runs, once
   for the block and, for a `#+call:`, once for the block it names, where
   they hold agent text.

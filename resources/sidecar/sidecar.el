@@ -205,15 +205,20 @@ still for all of them."
 
 (defun sidecar--run-hook (hook &rest args)
   "Run the abnormal hook HOOK with ARGS, for Lisp that is not the sidecar's.
-It runs widened, and what it does to point or the current buffer is
-undone.  An error is demoted to a message: the write or the acceptance
-has happened already, and what comes after it must still be done."
-  (save-excursion
-    (save-restriction
-      (widen)
-      (save-match-data
-        (with-demoted-errors "sidecar: hook: %S"
-          (apply #'run-hook-with-args hook args))))))
+Each function runs widened, and what it does to point or the current
+buffer is undone.  An error is demoted to a message: the functions after
+it still run, and what comes after the hook is still done."
+  (run-hook-wrapped
+   hook
+   (lambda (f)
+     (save-excursion
+       (save-restriction
+         (widen)
+         (save-match-data
+           (with-demoted-errors "sidecar: hook: %S"
+             (apply f args)))))
+     ;; non-nil would stop the hook here
+     nil)))
 
 ;;;; ---------------------------------------------------------------- blocks
 

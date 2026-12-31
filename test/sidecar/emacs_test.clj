@@ -241,9 +241,11 @@
         (emacs/eval! *link* "(setq sidecar-confirm-function (lambda (&rest _) t))")
         (run-block! file "(+ 1 2)")
         (is (= [["#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src" "(doc)"]] (seen))))
-      (testing "a function that fails leaves the edit applied and answered"
+      (testing "a function that fails leaves the edit applied and answered, and the next function run"
         (emacs/eval! *link* "(add-hook 'sidecar-text-written-functions (lambda (&rest _) (error \"boom\")))")
+        (emacs/eval! *link* "(setq sidecar-test-seen nil)")
         (is (:line (edit! file {:op "append" :text "after"})))
+        (is (= 1 (count (seen))))
         (is (str/includes? (:text (emacs/call *link* 'sidecar-text file)) "after")))
       (finally
         (emacs/eval! *link* "(progn (setq sidecar-text-written-functions nil
