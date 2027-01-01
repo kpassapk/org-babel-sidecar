@@ -21,6 +21,11 @@
 ;;
 ;; Events go out on the podless topic "sidecar", each a map with :event
 ;; and :time.  See doc/protocol.md.
+;;
+;; Lisp in this Emacs hears of an agent's writes and of their acceptance
+;; through `sidecar-text-written-functions' and
+;; `sidecar-text-accepted-functions'.  To show what is not accepted, it
+;; asks `sidecar-unaccepted', again on `sidecar-unaccepted-changed-hook'.
 
 ;;; Code:
 
@@ -80,6 +85,30 @@ of the block read the session's input and took the marker with it."
   "Called with BUFFER, BEG, END and WHAT to ask whether a block may run.
 WHAT says why it is asked.  Returns non-nil for yes.")
 
+(defvar sidecar-text-written-functions nil
+  "Abnormal hook run after an agent's edit is applied.
+Each function is called with BEG, END and ROLE: the edit wrote BEG..END,
+and ROLE is the agent's.  BEG equals END when it only deleted.  The
+notebook's buffer is current and widened.  An error in a function is
+shown as a message, and the edit stands.")
+
+(defvar sidecar-text-accepted-functions nil
+  "Abnormal hook run after agent text is accepted.
+By `sidecar-accept' or `sidecar-accept-buffer', or by saying yes when a
+block the agent wrote is about to run.  Each function is called with
+BEG, END and ROLES: the agents' text in BEG..END was accepted, and ROLES
+are the roles of those agents.  The buffer is current and widened.  An
+error in a function is shown as a message, and the text stays accepted.")
+
+(defvar sidecar-unaccepted-changed-hook nil
+  "Normal hook run after what `sidecar-unaccepted' returns has changed.
+That is, how many pieces each role has: not where they are, nor their
+text.  Whatever changed it counts: an agent's edit, an acceptance, the
+operator's typing, an undo, a revert.  It runs from a timer, shortly
+after the change, once for changes made together.  The notebook's buffer
+is current and widened.  An error in a function is shown as a message.
+It does not run when the buffer is killed.")
+
 ;;;; ---------------------------------------------------------------- state
 
 (defvar sidecar--clients nil
@@ -123,8 +152,18 @@ Global, not buffer-local: `revert-buffer' kills buffer-locals.")
 (defvar sidecar--writer nil
   "The role of the agent whose edit is being applied, or nil.")
 
+(defvar sidecar--written nil
+  "What the edit being applied wrote, as (BEG . END).")
+
 (defvar sidecar--marks 0
   "How many marks were made: each agent overlay has its number.")
+
+(defvar sidecar--unaccepted (make-hash-table :test 'eq :weakness 'key)
+  "Base buffer with agent text to a plist: :told and :timer.
+:told is the `sidecar--unaccepted-summary' when
+`sidecar-unaccepted-changed-hook' last ran there, and :timer is set while
+it is to be looked at again.  Global, not buffer-local: `revert-buffer'
+kills buffer-locals.")
 
 (defvar sidecar--last-error nil
   "The error of the last failed run, so it is not reported twice.")
@@ -180,6 +219,23 @@ still for all of them."
               (format "\n… %d characters left out …\n"
                       (- (length text) (* 2 half)))
               (substring text (- half))))))
+
+(defun sidecar--run-hook (hook &rest args)
+  "Run the abnormal hook HOOK with ARGS, for Lisp that is not the sidecar's.
+Each function runs widened, and what it does to point or the current
+buffer is undone.  An error is demoted to a message: the functions after
+it still run, and what comes after the hook is still done."
+  (run-hook-wrapped
+   hook
+   (lambda (f)
+     (save-excursion
+       (save-restriction
+         (widen)
+         (save-match-data
+           (with-demoted-errors "sidecar: hook: %S"
+             (apply f args)))))
+     ;; non-nil would stop the hook here
+     nil)))
 
 ;;;; ---------------------------------------------------------------- blocks
 
@@ -279,6 +335,76 @@ lines around a long one are Org's, not the block's output."
     (widen)
     (sidecar--roles (sidecar--agent-overlays (point-min) (point-max)))))
 
+(defun sidecar-unaccepted (&optional buffer)
+  "The agents' text in BUFFER, default the current, that is not accepted.
+A list of pieces in the order of the buffer, each a plist with :beg, :end
+and :role, the role of the agent whose text it is.  Text of one role that
+is contiguous is one piece.  Where two agents wrote, their pieces overlap.
+An indirect buffer has its base buffer's.  See
+`sidecar-unaccepted-changed-hook' for when to ask again."
+  (with-current-buffer (or (buffer-base-buffer buffer) buffer (current-buffer))
+    (save-restriction
+      (widen)
+      (let (pieces)
+        (dolist (o (sort (sidecar--agent-overlays (point-min) (point-max))
+                         (lambda (a b) (< (overlay-start a) (overlay-start b)))))
+          (let* ((role (sidecar--role o))
+                 (last (cl-find role pieces :test #'equal
+                                :key (lambda (p) (plist-get p :role)))))
+            (if (and last (<= (overlay-start o) (plist-get last :end)))
+                (plist-put last :end (max (overlay-end o) (plist-get last :end)))
+              (push (list :beg (overlay-start o) :end (overlay-end o) :role role)
+                    pieces))))
+        (nreverse pieces)))))
+
+;; What is not accepted changes with an agent's edit and an acceptance, but
+;; also when the operator deletes the text, undoes or reverts.  The marks'
+;; own `modification-hooks' do not tell of a mark whose text is all
+;; deleted: it is gone before the call after the change.  So every change
+;; to a buffer with marks has it looked at again, shortly, and the hook runs
+;; when it is not as last told.  This goes on after a detach, for as long
+;; as there are marks.
+
+(defun sidecar--unaccepted-summary ()
+  "What `sidecar-unaccepted-changed-hook' tells of: each piece's role, sorted."
+  (sort (mapcar (lambda (p) (plist-get p :role)) (sidecar-unaccepted))
+        #'string<))
+
+(defun sidecar--unaccepted-soon (&rest _)
+  "Look shortly at what is not accepted here, if the buffer had agent text.
+On `after-change-functions' while any buffer has."
+  (let* ((buffer (or (buffer-base-buffer) (current-buffer)))
+         (entry (gethash buffer sidecar--unaccepted)))
+    (when (and entry (not (plist-get entry :timer)))
+      (puthash buffer
+               (plist-put entry :timer
+                          (run-with-timer 0.3 nil #'sidecar--unaccepted-check
+                                          buffer))
+               sidecar--unaccepted))))
+
+(defun sidecar--unaccepted-watch ()
+  "Watch the current buffer, which has agent text, until it has none."
+  (let ((buffer (or (buffer-base-buffer) (current-buffer))))
+    (unless (gethash buffer sidecar--unaccepted)
+      (puthash buffer (list :told nil :timer nil) sidecar--unaccepted))
+    (add-hook 'after-change-functions #'sidecar--unaccepted-soon)
+    (sidecar--unaccepted-soon)))
+
+(defun sidecar--unaccepted-check (buffer)
+  "Run `sidecar-unaccepted-changed-hook' in BUFFER if it has news.
+Stop watching BUFFER when it has no agent text left."
+  (let ((told (plist-get (gethash buffer sidecar--unaccepted) :told))
+        (now (and (buffer-live-p buffer)
+                  (with-current-buffer buffer (sidecar--unaccepted-summary)))))
+    (if now
+        (puthash buffer (list :told now :timer nil) sidecar--unaccepted)
+      (remhash buffer sidecar--unaccepted)
+      (when (zerop (hash-table-count sidecar--unaccepted))
+        (remove-hook 'after-change-functions #'sidecar--unaccepted-soon)))
+    (when (and (buffer-live-p buffer) (not (equal now told)))
+      (with-current-buffer buffer
+        (sidecar--run-hook 'sidecar-unaccepted-changed-hook)))))
+
 ;; The bar beside agent text is drawn a line at a time, by an overlay on
 ;; the line's first character.  `line-prefix' on the agent overlay would
 ;; draw it too, but hides the `line-prefix' of `org-indent-mode', a text
@@ -348,6 +474,7 @@ MARK is the number of a mark that is made again; a new mark is the newest."
       (overlay-put o 'help-echo
                    (format "Written by the %s agent; M-x sidecar-accept" role))
       (sidecar--bars beg end)
+      (sidecar--unaccepted-watch)
       o)))
 
 ;; An :OPERATOR: drawer an agent wrote is a question to the operator.  It
@@ -435,22 +562,28 @@ The marks are of the agent that is writing."
 
 (defun sidecar--clear (beg end)
   "Accept BEG..END: no agent overlay covers it afterwards.
-An overlay that reaches past it keeps what is outside."
+An overlay that reaches past it keeps what is outside.
+Runs `sidecar-text-accepted-functions' when there was agent text."
   (mapc #'delete-overlay (sidecar--question-overlays beg end))
-  (dolist (o (sidecar--agent-overlays beg end))
-    ;; a result accepted in part is kept whole: see `sidecar--result'
-    (overlay-put o 'sidecar-result nil)
-    (let ((ob (overlay-start o))
-          (oe (overlay-end o)))
-      (cond ((and (>= ob beg) (<= oe end)) (delete-overlay o))
-            ((< ob beg)
-             (move-overlay o ob beg)
-             (when (> oe end)
-               (sidecar--overlay end oe (sidecar--role o)
-                                 (overlay-get o 'sidecar-mark))))
-            (t (move-overlay o end oe)))))
-  (sidecar--bars beg end)
-  (force-mode-line-update))
+  (let* ((overlays (sidecar--agent-overlays beg end))
+         (roles (sidecar--roles overlays)))
+    (dolist (o overlays)
+      ;; a result accepted in part is kept whole: see `sidecar--result'
+      (overlay-put o 'sidecar-result nil)
+      (let ((ob (overlay-start o))
+            (oe (overlay-end o)))
+        (cond ((and (>= ob beg) (<= oe end)) (delete-overlay o))
+              ((< ob beg)
+               (move-overlay o ob beg)
+               (when (> oe end)
+                 (sidecar--overlay end oe (sidecar--role o)
+                                   (overlay-get o 'sidecar-mark))))
+              (t (move-overlay o end oe)))))
+    (sidecar--bars beg end)
+    (sidecar--unaccepted-soon)
+    (force-mode-line-update)
+    (when roles
+      (sidecar--run-hook 'sidecar-text-accepted-functions beg end roles))))
 
 (defun sidecar-accept (beg end)
   "Accept the agents' text in the region, or the block or text at point.
@@ -531,6 +664,7 @@ Accepted text is no longer asked about before it runs."
           (when (search-forward text nil t)
             (sidecar--question (match-beginning 0) (match-end 0))))
         (remhash (current-buffer) sidecar--reverting-questions))))
+  (sidecar--unaccepted-soon)
   (sidecar--on-revert))
 
 (add-hook 'before-revert-hook #'sidecar--before-revert)
@@ -1278,6 +1412,7 @@ Signals, changing nothing, if NEW may not be written."
     (delete-region beg end)
     (insert new)
     (sidecar--mark beg (point))
+    (setq sidecar--written (cons beg (point)))
     beg))
 
 (defun sidecar--replace (old new)
@@ -1451,6 +1586,7 @@ text of NAME's role.  NAME may be left out while the buffer has one agent."
         (error "the notebook is read-only"))
       (let ((op (gethash :op edit))
             (sidecar--writer (plist-get agent :role))
+            (sidecar--written nil)
             start)
         (when (and (plist-get agent :result-only) (not (equal op "result")))
           (error "refused: this agent writes results only: sidecar result --id CUSTOM_ID"))
@@ -1469,6 +1605,9 @@ text of NAME's role.  NAME may be left out while the buffer has one agent."
                     (_ (error "unknown edit %S" op))))
             (setq start (line-number-at-pos start t))))
         (sidecar--send-text buffer)
+        (sidecar--run-hook 'sidecar-text-written-functions
+                           (car sidecar--written) (cdr sidecar--written)
+                           sidecar--writer)
         (list :line start
               :tick (buffer-chars-modified-tick))))))
 
@@ -1476,6 +1615,13 @@ text of NAME's role.  NAME may be left out while the buffer has one agent."
 
 (advice-add 'org-babel-execute-src-block :around #'sidecar--around-execute)
 (add-hook 'devops-terminal-run-functions #'sidecar--on-terminal-run)
+
+;; Marks made by a sidecar.el from before `sidecar-unaccepted' are not
+;; watched yet.
+(dolist (buffer (buffer-list))
+  (with-current-buffer buffer
+    (when (and (not (buffer-base-buffer)) (sidecar--any-agent-text-p))
+      (sidecar--unaccepted-watch))))
 
 (defun sidecar--hooks (on)
   "Start or stop reporting to the sidecars."

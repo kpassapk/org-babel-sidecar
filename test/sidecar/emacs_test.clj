@@ -212,6 +212,124 @@
 
 (defn- text-event? [file] #(and (= "text" (:event %)) (= file (:file %))))
 
+(deftest text-hooks
+  (let [file (notebook! "hooks.org" "* Facts\nintro\n")
+        ;; each call as [the text of BEG..END, the role or roles]
+        seen (fn [] (emacs/eval! *link* "(vconcat (mapcar (lambda (c) (vector (car c) (format \"%s\" (cadr c)))) (reverse sidecar-test-seen)))"))
+        note "(lambda (beg end who) (push (list (buffer-substring-no-properties beg end) who) sidecar-test-seen))"]
+    (emacs/eval! *link* (format "(progn (defvar sidecar-test-seen nil) (setq sidecar-test-seen nil)
+                                  (add-hook 'sidecar-text-written-functions %s)
+                                  (add-hook 'sidecar-text-accepted-functions %s))"
+                                note note))
+    (try
+      (emacs/call *link* 'sidecar-attach file "h1")
+      (testing "an edit tells what it wrote and whose it is, though the buffer is narrowed"
+        (el file "(goto-char (point-max)) (narrow-to-region (point-min) 3)")
+        (edit! file {:op "replace" :old "intro" :new "introduction"})
+        (el file "(widen)")
+        (is (= [["duction" "doc"]] (seen))))
+      (testing "a refused edit wrote nothing"
+        (edit! file {:op "append" :text "#+SETUPFILE: x"})
+        (is (= 1 (count (seen)))))
+      (testing "accepting tells once, and not where there is nothing to accept"
+        (emacs/eval! *link* "(setq sidecar-test-seen nil)")
+        (el file "(sidecar-accept-buffer) (sidecar-accept-buffer)")
+        (is (= [["* Facts\nintroduction\n" "(doc)"]] (seen))))
+      (testing "a yes at the gate is an acceptance"
+        (edit! file {:op "append" :text "#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src"})
+        (emacs/eval! *link* "(setq sidecar-test-seen nil)")
+        (emacs/eval! *link* "(setq sidecar-confirm-function (lambda (&rest _) t))")
+        (run-block! file "(+ 1 2)")
+        (is (= [["#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src" "(doc)"]] (seen))))
+      (testing "a function that fails leaves the edit applied and answered, and the next function run"
+        (emacs/eval! *link* "(add-hook 'sidecar-text-written-functions (lambda (&rest _) (error \"boom\")))")
+        (emacs/eval! *link* "(setq sidecar-test-seen nil)")
+        (is (:line (edit! file {:op "append" :text "after"})))
+        (is (= 1 (count (seen))))
+        (is (str/includes? (:text (emacs/call *link* 'sidecar-text file)) "after")))
+      (finally
+        (emacs/eval! *link* "(progn (setq sidecar-text-written-functions nil
+                                         sidecar-text-accepted-functions nil
+                                         sidecar-confirm-function #'sidecar--confirm))")
+        (emacs/call *link* 'sidecar-detach file)))))
+
+(deftest unaccepted
+  (let [file   (notebook! "unaccepted.org" "* Facts\nintro\n\n* Later\nkeep\n")
+        pieces (fn [] (mapv (juxt :text :role)
+                            (el file "(vconcat (mapcar (lambda (p) (list :text (buffer-substring-no-properties (plist-get p :beg) (plist-get p :end)) :role (plist-get p :role))) (sidecar-unaccepted)))")))
+        ;; how many pieces there were at each run of the hook since the last call
+        told   (fn []
+                 (let [deadline (+ (System/currentTimeMillis) 5000)]
+                   (while (and (emacs/eval! *link* "(and (cl-some (lambda (e) (plist-get e :timer)) (hash-table-values sidecar--unaccepted)) t)")
+                               (< (System/currentTimeMillis) deadline))
+                     (Thread/sleep 20)))
+                 (vec (emacs/eval! *link* "(prog1 (vconcat (reverse sidecar-test-told)) (setq sidecar-test-told nil))")))
+        watched? #(emacs/eval! *link* "(and (memq 'sidecar--unaccepted-soon after-change-functions) t)")]
+    ;; the other tests leave agent text behind, which would be watched too
+    (emacs/eval! *link* (format "(progn (dolist (b (buffer-list))
+                                          (with-current-buffer b
+                                            (when (sidecar--any-agent-text-p) (sidecar-accept-buffer))))
+                                        (defvar sidecar-test-told nil)
+                                        (setq sidecar-test-told nil)
+                                        (add-hook 'sidecar-unaccepted-changed-hook
+                                          (lambda () (when (equal (sidecar--file) %s)
+                                                       (push (length (sidecar-unaccepted)) sidecar-test-told)))))"
+                                (pr-str file)))
+    (try
+      (emacs/call *link* 'sidecar-attach file "u1")
+      (emacs/call *link* 'sidecar-attach file "u2" "code")
+      (testing "nothing to accept, nothing told"
+        (is (= [] (pieces)))
+        (is (= [] (told)))
+        (is (not (watched?))))
+      (testing "a text and the block in it are one piece, and edits made together are told once"
+        (edit-as! file "u1" {:op "append" :under ["Facts"] :text "#+begin_src sh\necho a\n#+end_src"})
+        (edit-as! file "u2" {:op "replace" :old "keep" :new "kept"})
+        (is (= [["\n\n#+begin_src sh\necho a\n#+end_src\n\n" "doc"] ["pt" "code"]] (pieces)))
+        (is (= [2] (told))))
+      (testing "it is widened"
+        (is (= 2 (el file "(save-restriction (narrow-to-region 1 2) (length (sidecar-unaccepted)))"))))
+      (testing "typing, in a piece or out of one, is not told"
+        (el file "(goto-char (point-max)) (insert \"mine\\n\")")
+        (at file "echo a" "(insert \"b\")")
+        (is (= [] (told))))
+      (testing "a revert that keeps the pieces is not told"
+        (el file "(save-buffer) (revert-buffer t t)")
+        (is (= [] (told)))
+        (is (= 2 (count (pieces)))))
+      (testing "deleting all of a piece is told, after the agents have detached too"
+        (emacs/call *link* 'sidecar-detach file)
+        (at file "ke" "(delete-char 2)")
+        (is (= [1] (told))))
+      (testing "accepting is told, and then the buffer is not watched"
+        (is (watched?))
+        (el file "(sidecar-accept-buffer)")
+        (is (= [0] (told)))
+        (is (= [] (pieces)))
+        (is (not (watched?))))
+      (testing "a revert that loses the pieces is told"
+        (el file "(save-buffer)")
+        (emacs/call *link* 'sidecar-attach file "u1")
+        (edit! file {:op "append" :text "unsaved"})
+        (is (= [1] (told)))
+        (el file "(revert-buffer t t)")
+        (is (= [0] (told))))
+      (testing "as many pieces, but of another agent, is told"
+        (emacs/call *link* 'sidecar-attach file "u2" "code")
+        (edit-as! file "u1" {:op "append" :text "by doc"})
+        (is (= [1] (told)))
+        (el file "(sidecar-accept-buffer)")
+        (edit-as! file "u2" {:op "append" :text "by code"})
+        (is (= [1] (told))))
+      (testing "a killed buffer is not told of, and stops nothing"
+        (el file "(set-buffer-modified-p nil)")
+        (edit-as! file "u1" {:op "append" :text "last"})
+        (emacs/eval! *link* (format "(with-current-buffer (find-buffer-visiting %s) (set-buffer-modified-p nil) (kill-buffer))" (pr-str file)))
+        (is (= [] (told)))
+        (is (not (watched?))))
+      (finally
+        (emacs/eval! *link* "(setq sidecar-unaccepted-changed-hook nil)")))))
+
 (deftest two-agents
   (let [file (notebook! "two.org" "* Plan\nintro\n\n* Review\nnotes\n")]
     (emacs/eval! *link* "(setq sidecar-test-what nil
